@@ -52,6 +52,7 @@ const M_REDETECT: u32 = 190;
 const M_DIAG: u32 = 191;
 const M_QUIT: u32 = 199;
 const M_CHECKIN: u32 = 107;
+const M_DISCORD: u32 = 108;
 /// small "hi" messages the island drops in now and then
 const CHECKINS: [&str; 10] = [
     "Hi 👋",
@@ -983,6 +984,27 @@ impl App {
     }
     /// once a second: clocks, call / timer durations, progress bars
     /// every ~20-35 min: a short hello, or "are you still here?" when the PC has been left alone
+    /// what Discord shows under "Playing CanopyWin"
+    fn discord(&self) {
+        let d = &self.d;
+        let mut p = crate::discord::Presence { on: d.s.discord, details: "Dynamic Island for Windows".into(), state: String::new() };
+        if d.claude.iter().any(|c| c.waiting.is_some()) {
+            p.details = "Claude Code needs approval".into();
+        } else if d.claude.iter().any(|c| c.busy) {
+            let n = d.claude.iter().filter(|c| c.busy).count();
+            p.details = if n > 1 { format!("{n} Claude Code sessions working") } else { "Claude Code is working".into() };
+        } else if !d.claude.is_empty() {
+            p.details = "Coding with Claude Code".into();
+        }
+        if d.media.active && d.media.playing && !d.media.title.is_empty() {
+            let t: String = d.media.title.chars().take(60).collect();
+            p.state = if d.media.artist.is_empty() { format!("🎵 {t}") } else { format!("🎵 {t} · {}", d.media.artist.chars().take(40).collect::<String>()) };
+        } else if d.timer.is_some() {
+            p.state = "⏱ Timer running".into();
+        }
+        crate::discord::update(p);
+    }
+
     fn checkin(&mut self) {
         let now = Instant::now();
         if now < self.checkin_at {
@@ -1010,6 +1032,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.checkin();
+        self.discord();
         let playing = self.d.media.playing;
         let live = self.d.mic.is_some() || self.d.screen.is_some() || self.d.timer.is_some() || self.d.sw.active || self.d.dl.is_some() || self.d.claude_active();
         for i in &mut self.islands {
@@ -1081,6 +1104,7 @@ impl App {
             add(m, M_CLIP, &t("clipAlert"), d.s.clip_alert);
             add(m, M_WHEEL, "Scroll on the island to change volume", d.s.wheel_volume);
             add(m, M_CHECKIN, "Hello messages from Claude", d.s.checkins);
+            add(m, M_DISCORD, "Show CanopyWin on Discord", d.s.discord);
             add(m, M_LOGIN, &t("login"), settings::autostart_enabled());
             let lm = CreatePopupMenu().unwrap_or_default();
             add(lm, M_LANGAUTO, &t("auto"), d.s.lang == "auto");
@@ -1123,6 +1147,7 @@ impl App {
             }
             M_CLIP => self.d.s.clip_alert = !self.d.s.clip_alert,
             M_WHEEL => self.d.s.wheel_volume = !self.d.s.wheel_volume,
+            M_DISCORD => self.d.s.discord = !self.d.s.discord,
             M_CHECKIN => {
                 self.d.s.checkins = !self.d.s.checkins;
                 self.checkin_at = Instant::now() + Duration::from_secs(20 * 60);

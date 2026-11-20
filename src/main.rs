@@ -5,6 +5,7 @@
 mod anim;
 mod app;
 mod data;
+mod discord;
 mod gfx;
 mod i18n;
 mod icons;
@@ -587,6 +588,7 @@ fn main() {
         src_misc::start_weather();
         src_claude::start();
         src_claude::start_chat();
+        discord::start();
         util::spawn("probe", || post(Ev::Hw(src_sys::probe())));
 
         SetTimer(main, ID_TICK, 1000, None);
