@@ -1,0 +1,59 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub lang: String,
+    pub hide_osd: bool,
+    pub hide_fs: bool,
+    pub clip_alert: bool,
+    pub pin_open: bool,
+    pub wheel_volume: bool,
+    pub widget_open: bool,
+    pub widget_pos: Option<(i32, i32)>,
+    pub migrated: bool,
+    pub checkins: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { lang: "auto".into(), hide_osd: true, hide_fs: true, clip_alert: true, pin_open: false, wheel_volume: true, widget_open: false, widget_pos: None, migrated: false, checkins: true }
+    }
+}
+fn file() -> std::path::PathBuf {
+    crate::util::data_dir().join("settings.json")
+}
+pub fn load() -> Settings {
+    std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+pub fn save(s: &Settings) {
+    if let Ok(j) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(file(), j);
+    }
+}
+
+// ---------- launch at login (HKCU Run) ----------
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+pub fn autostart_enabled() -> bool {
+    crate::util::reg_open(HKEY_CURRENT_USER, RUN, false).and_then(|k| crate::util::reg_str(&k, "CanopyWin")).is_some()
+}
+pub fn set_autostart(on: bool) {
+    if let Some(k) = crate::util::reg_open(HKEY_CURRENT_USER, RUN, true) {
+        if on {
+            crate::util::reg_set_str(&k, "CanopyWin", &format!("\"{}\"", crate::util::exe_path()));
+        } else {
+            crate::util::reg_delete_value(&k, "CanopyWin");
+        }
+    }
+}
+/// The Electron build registered itself as "electron.app.Electron". Replace that with this build (once).
+pub fn migrate_old_autostart() -> bool {
+    let Some(k) = crate::util::reg_open(HKEY_CURRENT_USER, RUN, true) else { return false };
+    if let Some(v) = crate::util::reg_str(&k, "electron.app.Electron") {
+        if v.to_lowercase().contains("canopywin") {
+            crate::util::reg_delete_value(&k, "electron.app.Electron");
+            return true;
+        }
+    }
+    false
+}
