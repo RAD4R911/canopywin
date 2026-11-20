@@ -17,6 +17,7 @@ mod src_audio;
 mod src_bright;
 mod src_bt;
 mod src_claude;
+mod src_game;
 mod src_media;
 mod src_misc;
 mod src_notif;
@@ -589,6 +590,7 @@ fn main() {
         src_claude::start();
         src_claude::start_chat();
         discord::start();
+        src_game::start();
         util::spawn("probe", || post(Ev::Hw(src_sys::probe())));
 
         SetTimer(main, ID_TICK, 1000, None);

@@ -8,7 +8,7 @@ A Dynamic Island for Windows, written natively in Rust. It's one small process w
 - Notifications and incoming calls; Bluetooth battery; Wi-Fi, VPN, Do Not Disturb, USB drives, clipboard and battery alerts
 - Music widget (Ctrl+Alt+E); hides in full-screen apps; one island per monitor; 26 languages
 - **Claude Code**: a live working, waiting or finished status for each session; banners when Claude finishes or needs permission; a chat view with session tabs; and replying from the island
-- **Discord Rich Presence**: shows "Playing CanopyWin" with your Claude Code status and current song (toggle in the tray menu: "Show CanopyWin on Discord")
+- **Discord Rich Presence**: shows "Playing CanopyWin" with the game you are playing, your Claude Code status and current song (toggle in the tray menu: "Show CanopyWin on Discord")
 
 ## Build
 ```

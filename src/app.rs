@@ -987,21 +987,49 @@ impl App {
     /// what Discord shows under "Playing CanopyWin"
     fn discord(&self) {
         let d = &self.d;
-        let mut p = crate::discord::Presence { on: d.s.discord, details: "Dynamic Island for Windows".into(), state: String::new() };
-        if d.claude.iter().any(|c| c.waiting.is_some()) {
-            p.details = "Claude Code needs approval".into();
+        let claude = if d.claude.iter().any(|c| c.waiting.is_some()) {
+            Some("Claude Code needs approval".to_string())
         } else if d.claude.iter().any(|c| c.busy) {
             let n = d.claude.iter().filter(|c| c.busy).count();
-            p.details = if n > 1 { format!("{n} Claude Code sessions working") } else { "Claude Code is working".into() };
+            Some(if n > 1 { format!("{n} Claude Code sessions working") } else { "Claude Code is working".into() })
         } else if !d.claude.is_empty() {
-            p.details = "Coding with Claude Code".into();
-        }
-        if d.media.active && d.media.playing && !d.media.title.is_empty() {
+            Some("Coding with Claude Code".to_string())
+        } else {
+            None
+        };
+        let song = if d.media.active && d.media.playing && !d.media.title.is_empty() {
             let t: String = d.media.title.chars().take(60).collect();
-            p.state = if d.media.artist.is_empty() { format!("🎵 {t}") } else { format!("🎵 {t} · {}", d.media.artist.chars().take(40).collect::<String>()) };
-        } else if d.timer.is_some() {
-            p.state = "⏱ Timer running".into();
+            Some(if d.media.artist.is_empty() { format!("🎵 {t}") } else { format!("🎵 {t} · {}", d.media.artist.chars().take(40).collect::<String>()) })
+        } else {
+            None
+        };
+        let game = crate::src_game::current();
+        // line 1: the game (or Claude); line 2: the song (or Claude, or a timer)
+        let mut lines: Vec<String> = vec![];
+        if let Some(g) = &game {
+            lines.push(format!("🎮 Playing {}", g.name.chars().take(60).collect::<String>()));
         }
+        if let Some(c) = claude {
+            lines.push(c);
+        }
+        if let Some(s) = song {
+            if lines.len() == 2 {
+                lines.pop(); // game + song beats game + Claude
+            }
+            lines.push(s);
+        }
+        if lines.len() < 2 && d.timer.is_some() {
+            lines.push("⏱ Timer running".into());
+        }
+        if lines.is_empty() {
+            lines.push("Dynamic Island for Windows".into());
+        }
+        let p = crate::discord::Presence {
+            on: d.s.discord,
+            details: lines[0].clone(),
+            state: lines.get(1).cloned().unwrap_or_default(),
+            start: game.map(|g| g.since),
+        };
         crate::discord::update(p);
     }
 

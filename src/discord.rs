@@ -17,6 +17,7 @@ pub struct Presence {
     pub on: bool,
     pub details: String,
     pub state: String,
+    pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
 }
 
 static WANT: Mutex<Option<Presence>> = Mutex::new(None);
@@ -77,7 +78,7 @@ fn connect() -> Option<File> {
 fn activity(p: &Presence, start: u64) -> Value {
     let mut a = json!({
         "details": p.details,
-        "timestamps": { "start": start },
+        "timestamps": { "start": p.start.unwrap_or(start) },
         "assets": { "large_image": "canopywin", "large_text": "CanopyWin · Dynamic Island for Windows" },
     });
     if !p.state.is_empty() {
