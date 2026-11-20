@@ -987,16 +987,24 @@ impl App {
     /// what Discord shows under "Playing CanopyWin"
     fn discord(&self) {
         let d = &self.d;
+        // (long text, short text for sharing a line with the game)
+        let busy = d.claude.iter().filter(|c| c.busy).count();
         let claude = if d.claude.iter().any(|c| c.waiting.is_some()) {
-            Some("Claude Code needs approval".to_string())
-        } else if d.claude.iter().any(|c| c.busy) {
-            let n = d.claude.iter().filter(|c| c.busy).count();
-            Some(if n > 1 { format!("{n} Claude Code sessions working") } else { "Claude Code is working".into() })
+            Some(("✳ Claude Code needs approval".to_string(), "✳ Claude needs approval".to_string()))
+        } else if busy > 1 {
+            Some((format!("✳ {busy} Claude Code sessions working"), format!("✳ {busy} Claudes working")))
+        } else if busy == 1 {
+            Some(("✳ Claude Code is working".to_string(), "✳ Claude working".to_string()))
         } else if !d.claude.is_empty() {
-            Some("Coding with Claude Code".to_string())
+            Some(("✳ Coding with Claude Code".to_string(), "✳ Claude open".to_string()))
         } else {
             None
         };
+        let badge = claude.as_ref().map(|(l, _)| {
+            let n = d.claude.len();
+            let l = l.trim_start_matches("✳ ").to_string();
+            if n > 1 { format!("{l} · {n} sessions open") } else { l }
+        });
         let song = if d.media.active && d.media.playing && !d.media.title.is_empty() {
             let t: String = d.media.title.chars().take(60).collect();
             Some(if d.media.artist.is_empty() { format!("🎵 {t}") } else { format!("🎵 {t} · {}", d.media.artist.chars().take(40).collect::<String>()) })
@@ -1004,18 +1012,22 @@ impl App {
             None
         };
         let game = crate::src_game::current();
-        // line 1: the game (or Claude); line 2: the song (or Claude, or a timer)
+        // Discord gives two lines (+ a badge). Game, Claude and song all fit:
+        //   game + Claude + song -> "🎮 Game · ✳ Claude working" / "🎵 song"
+        //   any two              -> one per line
         let mut lines: Vec<String> = vec![];
-        if let Some(g) = &game {
-            lines.push(format!("🎮 Playing {}", g.name.chars().take(60).collect::<String>()));
+        let gname = game.as_ref().map(|g| g.name.chars().take(40).collect::<String>());
+        match (&gname, &claude, &song) {
+            (Some(g), Some((_, short)), Some(_)) => lines.push(format!("🎮 {g} · {short}")),
+            (Some(g), _, _) => lines.push(format!("🎮 Playing {g}")),
+            _ => {}
         }
-        if let Some(c) = claude {
-            lines.push(c);
+        if let Some((long, _)) = &claude {
+            if !(gname.is_some() && song.is_some()) {
+                lines.push(long.clone());
+            }
         }
         if let Some(s) = song {
-            if lines.len() == 2 {
-                lines.pop(); // game + song beats game + Claude
-            }
             lines.push(s);
         }
         if lines.len() < 2 && d.timer.is_some() {
@@ -1029,6 +1041,7 @@ impl App {
             details: lines[0].clone(),
             state: lines.get(1).cloned().unwrap_or_default(),
             start: game.map(|g| g.since),
+            badge,
         };
         crate::discord::update(p);
     }

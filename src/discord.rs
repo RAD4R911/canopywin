@@ -18,6 +18,7 @@ pub struct Presence {
     pub details: String,
     pub state: String,
     pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
+    pub badge: Option<String>, // Claude Code badge on the corner of the icon, with this hover text
 }
 
 static WANT: Mutex<Option<Presence>> = Mutex::new(None);
@@ -83,6 +84,10 @@ fn activity(p: &Presence, start: u64) -> Value {
     });
     if !p.state.is_empty() {
         a["state"] = json!(p.state);
+    }
+    if let Some(b) = &p.badge {
+        a["assets"]["small_image"] = json!("claude_code");
+        a["assets"]["small_text"] = json!(b);
     }
     a
 }
