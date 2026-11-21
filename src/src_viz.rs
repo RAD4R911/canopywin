@@ -12,15 +12,20 @@ use windows::Win32::System::Com::*;
 static BANDS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static ON: AtomicBool = AtomicBool::new(false);
 static OPEN: AtomicBool = AtomicBool::new(false); // capture is running
+static FAILED: AtomicBool = AtomicBool::new(false); // loopback capture can't be opened on this PC
 
 pub fn set_active(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-/// band levels 0..1 (bass first), or None when we can't listen (the island falls back to its animation)
+/// band levels 0..1 (bass first). While the capture is starting this is all zeros (flat bars that then
+/// rise with the music) - never the fake animation, which looked out of sync. None only if capture can't work.
 pub fn bands() -> Option<[f32; 4]> {
-    if !ON.load(Ordering::Relaxed) || !OPEN.load(Ordering::Relaxed) {
+    if FAILED.load(Ordering::Relaxed) && !OPEN.load(Ordering::Relaxed) {
         return None;
+    }
+    if !ON.load(Ordering::Relaxed) || !OPEN.load(Ordering::Relaxed) {
+        return Some([0.0; 4]);
     }
     Some(std::array::from_fn(|i| f32::from_bits(BANDS[i].load(Ordering::Relaxed))))
 }
@@ -154,7 +159,7 @@ pub fn start() {
                 }
                 lvl = [0.0; 4];
                 publish(&lvl);
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_millis(60)); // react quickly when music starts
                 continue;
             }
             // follow the default output device with a cheap id check (reopening blindly glitches the bars)
@@ -174,6 +179,9 @@ pub fn start() {
                 cap = open();
                 if cap.is_none() {
                     fails += 1;
+                    if fails >= 2 {
+                        FAILED.store(true, Ordering::Relaxed);
+                    }
                     if fails == 1 {
                         logm("viz: couldn't open loopback capture");
                     }
@@ -181,6 +189,7 @@ pub fn start() {
                     continue;
                 }
                 fails = 0;
+                FAILED.store(false, Ordering::Relaxed);
                 // fresh start: no stale audio, bars rise from zero
                 ring.iter_mut().for_each(|x| *x = 0.0);
                 lvl = [0.0; 4];

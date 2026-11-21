@@ -909,6 +909,8 @@ impl App {
     /// Advance animations, draw what changed, and arm only the timers that are really needed.
     pub fn pump(&mut self) {
         let now = Instant::now();
+        // start listening the moment music plays (not on the next 1 s tick), so the bars are in sync from the start
+        crate::src_viz::set_active(self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
         let typing = crate::reply::is_open();
         for i in &mut self.islands {
             if i.hold != typing {
