@@ -1093,6 +1093,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.checkin();
+        crate::src_viz::set_active(self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
         self.discord();
         let playing = self.d.media.playing;
         let live = self.d.mic.is_some() || self.d.screen.is_some() || self.d.timer.is_some() || self.d.sw.active || self.d.dl.is_some() || self.d.claude_active();

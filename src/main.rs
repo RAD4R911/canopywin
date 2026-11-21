@@ -23,6 +23,7 @@ mod src_misc;
 mod src_notif;
 mod src_priv;
 mod src_sys;
+mod src_viz;
 mod util;
 mod widget;
 
@@ -506,6 +507,19 @@ fn main() {
         src_claude::chat_dump(&args[2], &args[3]);
         return;
     }
+    // prints the visualizer bands for 4 s to %TEMP%\canopy-viz.txt (play some audio meanwhile)
+    if std::env::args().any(|a| a == "--viz-test") {
+        src_viz::start();
+        src_viz::set_active(true);
+        let mut out = String::new();
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            out += &format!("{:?}
+", src_viz::bands());
+        }
+        let _ = std::fs::write(std::env::temp_dir().join("canopy-viz.txt"), out);
+        return;
+    }
     if std::env::args().any(|a| a == "--hook") {
         src_claude::hook_main();
         return;
@@ -591,6 +605,7 @@ fn main() {
         src_claude::start_chat();
         discord::start();
         src_game::start();
+        src_viz::start();
         util::spawn("probe", || post(Ev::Hw(src_sys::probe())));
 
         SetTimer(main, ID_TICK, 1000, None);

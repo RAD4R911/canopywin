@@ -1010,9 +1010,9 @@ impl Island {
                     }
                 }
                 Chunk::Wave(c, n, play) => {
-                    let delays = [0.0, 0.1, 0.25, 0.4, 0.15];
+                    let bands = crate::src_viz::bands();
                     for b in 0..*n {
-                        let hh = if *play { 4.0 + 12.0 * alternate(t, 0.7, delays[b % 5]) } else { 4.0 };
+                        let hh = wave_h(b, *n, *play, t, bands);
                         g.rrect(R::new(x + b as f32 * 4.0, cy - hh / 2.0, 2.0, hh), 1.0, *c);
                     }
                 }
@@ -1182,9 +1182,9 @@ impl Island {
         let accent = d.art.as_ref().map(|a| a.accent).unwrap_or(WAVE);
         let t = anim_t();
         let wx = c.x + c.w - wave_w;
-        let delays = [0.0, 0.1, 0.25, 0.4, 0.15];
+        let bands = crate::src_viz::bands();
         for b in 0..5 {
-            let hh = if d.media.playing { 4.0 + 12.0 * alternate(t, 0.7, delays[b]) } else { 4.0 };
+            let hh = wave_h(b, 5, d.media.playing, t, bands);
             g.rrect(R::new(wx + b as f32 * 4.0, c.y + row_h / 2.0 - hh / 2.0, 2.0, hh), 1.0, accent);
         }
         // progress
@@ -1703,4 +1703,18 @@ fn draw_live(g: &Gfx, x: f32, cy: f32, t: f32) {
     let k = 0.55 + 0.45 * (t * 3.2).sin().abs();
     g.circle(x + 8.0, cy, 3.0, WHITE.a(k));
     g.text("LIVE", R::new(x + 13.0, cy - 9.0, 24.0, 18.0), &f(10.0, 800), WHITE, Align::L);
+}
+
+/// equaliser bar height: the real music (bass on the left) when we can hear it, else the idle animation
+fn wave_h(b: usize, n: usize, play: bool, t: f32, bands: Option<[f32; 4]>) -> f32 {
+    if !play {
+        return 4.0;
+    }
+    match bands {
+        Some(v) => 3.0 + 13.0 * v[(b * 4 / n.max(1)).min(3)],
+        None => {
+            let delays = [0.0, 0.1, 0.25, 0.4, 0.15];
+            4.0 + 12.0 * alternate(t, 0.7, delays[b % 5])
+        }
+    }
 }
