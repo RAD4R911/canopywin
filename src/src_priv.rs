@@ -131,6 +131,46 @@ fn udp_counts(pids: &HashMap<u32, &'static str>) -> HashMap<&'static str, u32> {
 struct Dui {
     cam: bool,
     stream: bool,
+    muted: bool,
+    deaf: bool,
+}
+
+// ---------- live microphone level (0..1), for the call bars. Only metered while a call / mic is active.
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+static MIC_LVL: AtomicU32 = AtomicU32::new(0);
+static METER_ON: AtomicBool = AtomicBool::new(false);
+pub fn mic_level() -> f32 {
+    f32::from_bits(MIC_LVL.load(Ordering::Relaxed))
+}
+fn start_meter() {
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    use windows::Win32::Media::Audio::*;
+    spawn("micmeter", || unsafe {
+        let mut meter: Option<IAudioMeterInformation> = None;
+        let mut lvl = 0f32;
+        let mut since_bind = Instant::now();
+        loop {
+            if !METER_ON.load(Ordering::Relaxed) {
+                meter = None;
+                MIC_LVL.store(0f32.to_bits(), Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            // rebind now and then: the default mic can change mid-call
+            if meter.is_none() || since_bind.elapsed() > Duration::from_secs(20) {
+                since_bind = Instant::now();
+                meter = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .ok()
+                    .and_then(|en| en.GetDefaultAudioEndpoint(eCapture, eCommunications).ok())
+                    .and_then(|dev| dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok());
+            }
+            let peak = meter.as_ref().and_then(|m| m.GetPeakValue().ok()).unwrap_or(0.0);
+            let v = peak.clamp(0.0, 1.0).sqrt(); // perceptual
+            lvl = if v > lvl { lvl + (v - lvl) * 0.7 } else { lvl * 0.82 }; // fast attack, slow release
+            MIC_LVL.store(lvl.to_bits(), Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
 }
 
 struct DiscordUi {
@@ -141,7 +181,7 @@ impl DiscordUi {
     fn new() -> Option<DiscordUi> {
         unsafe {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-            let names = ["Turn Off Camera", "Stop Streaming", "Stop Sharing", "Stop Sharing Screen"];
+            let names = ["Turn Off Camera", "Stop Streaming", "Stop Sharing", "Stop Sharing Screen", "Mute", "Unmute", "Deafen", "Undeafen"];
             let mut cond: Option<IUIAutomationCondition> = None;
             for n in names {
                 let v = VARIANT::from(BSTR::from(n));
@@ -179,10 +219,22 @@ impl DiscordUi {
                 for i in 0..n {
                     if let Ok(e) = arr.GetElement(i) {
                         let nm = e.CurrentName().map(|b| b.to_string()).unwrap_or_default().to_lowercase();
+                        // Mute / Deafen are switches: on = muted. Older builds rename them Unmute / Undeafen.
+                        let on = || {
+                            e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                                .ok()
+                                .and_then(|p| p.CurrentToggleState().ok())
+                                .map(|s| s == ToggleState_On)
+                                .unwrap_or(false)
+                        };
                         if nm == "turn off camera" {
                             d.cam = true;
                         } else if nm.starts_with("stop sharing") || nm == "stop streaming" {
                             d.stream = true;
+                        } else if nm == "unmute" || (nm == "mute" && on()) {
+                            d.muted = true;
+                        } else if nm == "undeafen" || (nm == "deafen" && on()) {
+                            d.deaf = true;
                         }
                     }
                 }
@@ -193,6 +245,7 @@ impl DiscordUi {
 }
 
 pub fn start() {
+    start_meter();
     spawn("priv", || unsafe {
         let mut root = reg_open(HKEY_CURRENT_USER, BASE, false);
         let ev = CreateEventW(None, false, false, None).unwrap_or_default();
@@ -202,8 +255,12 @@ pub fn start() {
             }
         };
         arm(&root);
-        let mut last: Option<(Option<Act>, Option<Act>, Option<Act>)> = None;
+        let mut last: Option<(Option<Act>, Option<Act>, Option<Act>, bool, bool)> = None;
         let mut udp_since: HashMap<&'static str, i64> = HashMap::new();
+        // last time each signal was seen: a missed scan or a UI repaint must not end the call or reset its timer
+        let mut udp_seen: HashMap<&'static str, i64> = HashMap::new();
+        let mut dui_seen: HashMap<&'static str, i64> = HashMap::new();
+        const GRACE: i64 = 8000;
         let mut dui_since: HashMap<&'static str, i64> = HashMap::new();
         let mut last_udp = Instant::now() - Duration::from_secs(60);
         let mut udp: HashMap<&'static str, u32> = HashMap::new();
@@ -220,14 +277,18 @@ pub fn start() {
                 last_udp = Instant::now();
                 let pids = call_pids();
                 udp = udp_counts(&pids);
+                let now = now_ms();
                 for k in udp.keys() {
-                    udp_since.entry(*k).or_insert_with(now_ms);
+                    udp_since.entry(*k).or_insert(now);
+                    udp_seen.insert(*k, now);
                 }
-                udp_since.retain(|k, _| udp.contains_key(k));
+                udp_seen.retain(|_, t| now - *t < GRACE);
+                udp_since.retain(|k, _| udp_seen.contains_key(k));
                 discord_pids = pids.iter().filter(|(_, n)| **n == "Discord").map(|(p, _)| *p).collect();
             }
             // Discord's call buttons every 2 s, only while Discord holds a voice connection
-            if udp.get("Discord").copied().unwrap_or(0) > 0 {
+            let discord_voice = udp_seen.contains_key("Discord");
+            if discord_voice {
                 if last_dui.elapsed() >= Duration::from_secs(2) {
                     last_dui = Instant::now();
                     if dui_obj.is_none() {
@@ -241,13 +302,16 @@ pub fn start() {
                 dui = Dui::default();
                 dui_obj = None;
             }
+            let now = now_ms();
             for (k, on) in [("cam", dui.cam), ("stream", dui.stream)] {
                 if on {
-                    dui_since.entry(k).or_insert_with(now_ms);
-                } else {
-                    dui_since.remove(k);
+                    dui_since.entry(k).or_insert(now);
+                    dui_seen.insert(k, now);
                 }
             }
+            dui_seen.retain(|_, t| now - *t < 5000);
+            dui_since.retain(|k, _| dui_seen.contains_key(k));
+            let (dcam, dstream) = (dui_seen.contains_key("cam"), dui_seen.contains_key("stream"));
             if root.is_none() {
                 root = reg_open(HKEY_CURRENT_USER, BASE, false);
                 arm(&root);
@@ -263,14 +327,16 @@ pub fn start() {
             }
             let (mic_r, cam_r, scr_r) = regc.clone();
             let mut mic = mic_r;
-            if mic.as_ref().map(|m| !is_call_app(&m.app)).unwrap_or(true) && udp.get("Discord").copied().unwrap_or(0) > 0 {
+            if mic.as_ref().map(|m| !is_call_app(&m.app)).unwrap_or(true) && discord_voice {
                 mic = Some(Act { app: "Discord".into(), since: *udp_since.get("Discord").unwrap_or(&now_ms()) });
             }
-            let cam = cam_r.or_else(|| if dui.cam { Some(Act { app: "Discord".into(), since: *dui_since.get("cam").unwrap_or(&now_ms()) }) } else { None });
-            let screen = scr_r.or_else(|| if dui.stream { Some(Act { app: "Discord".into(), since: *dui_since.get("stream").unwrap_or(&now_ms()) }) } else { None });
-            let cur = (mic, cam, screen);
+            let cam = cam_r.or_else(|| if dcam { Some(Act { app: "Discord".into(), since: *dui_since.get("cam").unwrap_or(&now_ms()) }) } else { None });
+            let screen = scr_r.or_else(|| if dstream { Some(Act { app: "Discord".into(), since: *dui_since.get("stream").unwrap_or(&now_ms()) }) } else { None });
+            METER_ON.store(mic.is_some(), Ordering::Relaxed);
+            let (muted, deaf) = if discord_voice { (dui.muted || dui.deaf, dui.deaf) } else { (false, false) };
+            let cur = (mic, cam, screen, muted, deaf);
             if last.as_ref() != Some(&cur) {
-                post(Ev::Priv { mic: cur.0.clone(), cam: cur.1.clone(), screen: cur.2.clone() });
+                post(Ev::Priv { mic: cur.0.clone(), cam: cur.1.clone(), screen: cur.2.clone(), muted, deaf });
                 last = Some(cur);
             }
             // sleep until the registry changes, or 1.5 s for the socket / Discord checks

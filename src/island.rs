@@ -110,6 +110,8 @@ enum Chunk {
     Sep,
     VBar(f32, C),
     Spark(bool, bool), // (working: spin, waiting: pulse)
+    Level(C, usize),   // live mic level bars
+    Live,              // pulsing red "LIVE" badge
 }
 
 fn re(p: &str) -> Regex {
@@ -833,8 +835,8 @@ impl Island {
         match it {
             Item::Mic => {
                 let m = d.mic.as_ref().unwrap();
-                v.push(Chunk::Bars(RED, 6));
-                v.push(lt(fmt_ms(now - m.since), RED));
+                v.push(Chunk::Level(RED, 5));
+                v.push(lt(fmt_long(now - m.since), RED));
             }
             Item::Call => {
                 let m = d.mic.as_ref().unwrap();
@@ -843,14 +845,27 @@ impl Island {
                     v.push(Chunk::Text { s: pretty_app(&m.app), ft: MT, c: WHITE, maxw: 90.0, flex: false, align: Align::L });
                 }
                 v.push(lt(fmt_long(now - m.since), GREEN));
+                // you: deafened / muted / talking
+                if d.deaf {
+                    v.push(Chunk::Icon(icons::deaf("#ff453a"), 15.0));
+                } else if d.muted {
+                    v.push(Chunk::Icon(icons::mic_off("#ff453a"), 15.0));
+                } else {
+                    v.push(Chunk::Level(GREEN, 4));
+                }
             }
             Item::Share => {
                 let m = d.screen.as_ref().unwrap();
-                v.push(Chunk::Icon(icons::share("#5e9eff"), 20.0));
-                if !compact {
+                let live = crate::src_priv::is_call_app(&m.app);
+                if live {
+                    v.push(Chunk::Live);
+                } else {
+                    v.push(Chunk::Icon(icons::share("#5e9eff"), 20.0));
+                }
+                if !compact && !live {
                     v.push(Chunk::Text { s: pretty_app(&m.app), ft: MT, c: WHITE, maxw: 100.0, flex: false, align: Align::L });
                 }
-                v.push(lt(fmt_long(now - m.since), SHARE_BLUE));
+                v.push(lt(fmt_long(now - m.since), if live { RED } else { SHARE_BLUE }));
             }
             Item::Dl => {
                 let x = d.dl.as_ref().unwrap();
@@ -921,6 +936,8 @@ impl Island {
             Chunk::Bars(_, n) | Chunk::Wave(_, n, _) => (*n as f32) * 4.0 - 2.0,
             Chunk::Thumb | Chunk::Ring(..) => 20.0,
             Chunk::Spark(..) => 18.0,
+            Chunk::Level(_, n) => (*n as f32) * 4.0 - 2.0,
+            Chunk::Live => 38.0,
             Chunk::DotText(s, _) => 14.0 + g.measure(s, &LT),
             Chunk::Sep => 1.0,
             Chunk::VBar(..) => 0.0,
@@ -1008,6 +1025,8 @@ impl Island {
                 }
                 Chunk::Ring(fr, c) => g.ring(x + 10.0, cy, 8.0, 3.0, *fr, C::hex(0x333333), *c),
                 Chunk::Spark(spin, wait) => draw_spark(g, x + 9.0, cy, 18.0, *spin, *wait),
+                Chunk::Level(c, n) => draw_level(g, x, cy, *n, 16.0, *c, t),
+                Chunk::Live => draw_live(g, x, cy, t),
                 Chunk::DotText(s, c) => {
                     g.circle(x + 4.0, cy, 4.0, *c);
                     g.text(s, R::new(x + 14.0, row.y, w - 14.0 + 0.5, 32.0), &LT, WHITE, Align::L);
@@ -1236,12 +1255,22 @@ impl Island {
             g.text(&s, R::new(x + 14.0, ry, w - 14.0, 40.0), &LT, WHITE, Align::L);
             x -= 10.0;
         }
-        x -= 22.0;
-        let t = anim_t();
-        let delays = [0.0, 0.1, 0.2, 0.3, 0.15, 0.25];
-        for b in 0..6 {
-            let hh = 4.0 + 12.0 * alternate(t, 0.6, delays[b]);
-            g.rrect(R::new(x + b as f32 * 4.0, ry + 20.0 - hh / 2.0, 2.0, hh), 1.0, RED);
+        if d.screen.is_some() {
+            x -= 38.0;
+            draw_live(g, x, ry + 20.0, anim_t());
+            x -= 12.0;
+        }
+        // you: deafened / muted (red chip) or your live mic level
+        if d.deaf || d.muted {
+            let (s, ic) = if d.deaf { ("Deafened", icons::deaf("#ff453a")) } else { ("Muted", icons::mic_off("#ff453a")) };
+            let w = g.measure(s, &LT) + 34.0;
+            x -= w;
+            g.rrect(R::new(x, ry + 8.0, w, 24.0), 12.0, RED.a(0.18));
+            g.icon(&ic, x + 8.0, ry + 13.0, 14.0);
+            g.text(s, R::new(x + 26.0, ry, w - 26.0, 40.0), &LT, RED, Align::L);
+        } else {
+            x -= 30.0;
+            draw_level(g, x, ry + 20.0, 8, 22.0, GREEN, anim_t());
         }
     }
     fn pg_share(&mut self, d: &Data, g: &Gfx, c: R) {
@@ -1253,8 +1282,17 @@ impl Island {
         g.circle(cx, cy, 27.0, C::hex(0x2563eb));
         g.icon(&icons::monitor(), cx - 13.0, cy - 13.0, 26.0);
         let ry = y + 54.0 + 22.0;
-        g.text(&fmt_long(now_ms() - m.since), R::new(c.x, ry, 200.0, 40.0), &f(30.0, 600), SHARE_BLUE, Align::L);
-        g.text(&d.t("share"), R::new(c.x + c.w - 150.0, ry, 150.0, 40.0), &LT, WHITE.a(0.7), Align::Rt);
+        let live = crate::src_priv::is_call_app(&m.app);
+        g.text(&fmt_long(now_ms() - m.since), R::new(c.x, ry, 200.0, 40.0), &f(30.0, 600), if live { RED } else { SHARE_BLUE }, Align::L);
+        if live {
+            draw_live(g, c.x + c.w - 38.0, ry + 20.0, anim_t());
+            if d.cam.is_some() {
+                g.circle(c.x + c.w - 100.0, ry + 20.0, 4.0, GREEN);
+                g.text(&d.t("cam"), R::new(c.x + c.w - 90.0, ry, 50.0, 40.0), &LT, WHITE, Align::L);
+            }
+        } else {
+            g.text(&d.t("share"), R::new(c.x + c.w - 150.0, ry, 150.0, 40.0), &LT, WHITE.a(0.7), Align::Rt);
+        }
     }
     fn pg_dl(&mut self, d: &Data, g: &Gfx, c: R) {
         let Some(x) = &d.dl else { return };
@@ -1646,4 +1684,23 @@ fn notif_height(g: &Gfx, n: &NotifView) -> f32 {
         h = h.max(66.0);
     }
     h.max(64.0)
+}
+
+/// live mic level: n bars shaped like a little peak, jittered so they look alive while you talk
+fn draw_level(g: &Gfx, x: f32, cy: f32, n: usize, hmax: f32, c: C, t: f32) {
+    let lvl = crate::src_priv::mic_level();
+    for b in 0..n {
+        let mid = (n as f32 - 1.0) / 2.0;
+        let shape = 1.0 - ((b as f32 - mid).abs() / (mid + 1.0)) * 0.55;
+        let jit = 0.75 + 0.25 * ((t * 9.0 + b as f32 * 1.7).sin() * 0.5 + 0.5);
+        let hh = (3.0 + (hmax - 3.0) * (lvl * 1.3).min(1.0) * shape * jit).max(3.0);
+        g.rrect(R::new(x + b as f32 * 4.0, cy - hh / 2.0, 2.0, hh), 1.0, if lvl < 0.04 { c.a(0.45) } else { c });
+    }
+}
+/// red LIVE badge with a breathing dot
+fn draw_live(g: &Gfx, x: f32, cy: f32, t: f32) {
+    g.rrect(R::new(x, cy - 9.0, 38.0, 18.0), 5.0, RED);
+    let k = 0.55 + 0.45 * (t * 3.2).sin().abs();
+    g.circle(x + 8.0, cy, 3.0, WHITE.a(k));
+    g.text("LIVE", R::new(x + 13.0, cy - 9.0, 24.0, 18.0), &f(10.0, 800), WHITE, Align::L);
 }

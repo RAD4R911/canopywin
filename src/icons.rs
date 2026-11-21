@@ -23,6 +23,8 @@ pub fn wifi(ok: bool) -> String {
 }
 pub fn usb() -> String { fill(r##"<path d="M3 7h13V5H3zM3 19h18V9H3zm2-8h14v6H5zM16 5h5v2h-5z"/>"##, "#fff") }
 pub fn phone(c: &str) -> String { fill(r##"<path d="M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.6a1 1 0 0 1-.25 1z"/>"##, c) }
+pub fn mic_off(c: &str) -> String { raw(&format!(r##"fill="none" stroke="{c}" stroke-width="2.2" stroke-linecap="round""##), r##"<path d="M9 9V6a3 3 0 0 1 5.8-1M15 11v1a3 3 0 0 1-4.6 2.5M5.5 11a6.5 6.5 0 0 0 10.6 5M18.5 11a6.4 6.4 0 0 1-.6 2.7M12 18.5V21M4 4l16 16"/>"##) }
+pub fn deaf(c: &str) -> String { raw(&format!(r##"fill="none" stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round""##), r##"<path d="M4 17v-5a8 8 0 0 1 13-6.2M20 12v5a2 2 0 0 1-2 2h-2v-5M4 14h4v5H6a2 2 0 0 1-2-2M4 4l16 16"/>"##) }
 pub fn download() -> String { raw(r##"fill="none""##, r##"<path d="M12 3v11m0 0-4-4m4 4 4-4M5 19h14" stroke="#64d2ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>"##) }
 pub fn headphones() -> String { fill(r##"<path d="M12 3a8 8 0 0 0-8 8v6a2 2 0 0 0 2 2h2v-7H6v-1a6 6 0 0 1 12 0v1h-2v7h2a2 2 0 0 0 2-2v-6a8 8 0 0 0-8-8z"/>"##, "#fff") }
 pub fn speaker_dev() -> String { fill(r##"<path fill-rule="evenodd" d="M5 3h14a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm7 3a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zm0 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/>"##, "#fff") }

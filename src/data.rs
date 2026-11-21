@@ -63,6 +63,8 @@ pub struct Data {
     pub art: Option<Art>,
     pub ov: Option<Overlay>,
     pub mic: Option<Act>,
+    pub muted: bool, // Discord: you are muted / deafened
+    pub deaf: bool,
     pub cam: Option<Act>,
     pub screen: Option<Act>,
     pub timer: Option<(i64, i64)>, // end, total (ms)

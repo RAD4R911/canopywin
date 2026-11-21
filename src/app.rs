@@ -124,6 +124,8 @@ impl App {
             art: None,
             ov: None,
             mic: None,
+            muted: false,
+            deaf: false,
             cam: None,
             screen: None,
             timer: None,
@@ -392,10 +394,28 @@ impl App {
                 self.d.fullscreen = fs;
                 self.apply_fs();
             }
-            Ev::Priv { mic, cam, screen } => {
+            Ev::Priv { mic, cam, screen, muted, deaf } => {
+                let was_call = if self.d.in_call() { self.d.mic.clone() } else { None };
+                let was_share = self.d.screen.clone();
                 self.d.mic = mic;
                 self.d.cam = cam;
                 self.d.screen = screen;
+                self.d.muted = muted;
+                self.d.deaf = deaf;
+                // a short "how long was that" when a call or a stream ends
+                if let Some(c) = was_call.filter(|_| !self.d.in_call()) {
+                    let dur = now_ms() - c.since;
+                    if dur > 15_000 {
+                        let s = format!("Call ended · {}", fmt_long(dur));
+                        self.pop_all(icons::phone("#ff453a"), s, None, WHITE);
+                    }
+                } else if let Some(sh) = was_share.filter(|_| self.d.screen.is_none()) {
+                    let dur = now_ms() - sh.since;
+                    if dur > 15_000 {
+                        let s = format!("Stream ended · {}", fmt_long(dur));
+                        self.pop_all(icons::share("#5e9eff"), s, None, WHITE);
+                    }
+                }
                 if self.d.in_call() {
                     for i in &mut self.islands {
                         if i.notif.as_ref().map(|n| n.call && !n.missed).unwrap_or(false) {
