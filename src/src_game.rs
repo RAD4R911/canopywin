@@ -62,7 +62,10 @@ const NOT_FS_GAME: &[&str] = &[
     "discord", "applicationframehost", "windowsterminal", "code", "devenv", "powerpnt", "obs64", "photos", "lockapp",
     "searchhost", "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "claude", "canopywin", "taskmgr",
     "netflix", "acrobat", "acrord32", "winword", "excel", "zoom", "teams", "ms-teams", "streamlabs", "capcut", "premiere pro",
-    "afterfx", "resolve", "photoshop",
+    "afterfx", "resolve", "photoshop", "snippingtool", "screenclippinghost", "screensketch", "gamebar", "gamebarftserver",
+    "xboxpcapp", "gameoverlayui", "nvidia overlay", "nvidia share", "steam", "steamwebhelper", "mspaint", "notepad",
+    "screenrecorder", "sharex", "lightshot", "greenshot", "medal", "outplayed", "overwolf", "rtss", "msiafterburner",
+    "magnify", "osk", "rundll32", "consent", "logonui", "vlc", "plex", "kodi", "stremio", "mstsc", "vmware", "virtualboxvm",
 ];
 
 fn exe_path(pid: u32) -> Option<String> {
@@ -138,7 +141,7 @@ fn game_name(pid: u32, path: &str) -> String {
     let st = path.rsplit('\\').next().unwrap_or(path);
     let st = st.strip_suffix(".exe").or_else(|| st.strip_suffix(".EXE")).unwrap_or(st);
     let mut t = window_title(pid).unwrap_or_default();
-    for cut in [" (64-bit", " (32-bit", " - DirectX", " (DX1", " [DX1", " - Vulkan", "  ", " | "] {
+    for cut in [" (64-bit", " (32-bit", " - ", " – ", " — ", " (DX1", " [DX1", "  ", " | ", " v0.", " v1.", " v2.", " Build "] {
         if let Some(i) = t.find(cut) {
             t.truncate(i);
         }
@@ -150,10 +153,10 @@ fn game_name(pid: u32, path: &str) -> String {
         let rest = &path[i + 18..];
         rest.split('\\').next().unwrap_or("").to_string()
     });
-    if !t.is_empty() && t.chars().count() <= 48 {
-        t
-    } else if let Some(f) = folder.filter(|f| !f.is_empty()) {
+    if let Some(f) = folder.filter(|f| !f.is_empty()) {
         f
+    } else if !t.is_empty() && t.chars().count() <= 48 {
+        t
     } else {
         let s = st.replace(['_', '-'], " ");
         let s = s.trim_end_matches(" Win64 Shipping").trim_end_matches("Win64-Shipping").trim().to_string();
@@ -204,7 +207,7 @@ fn fullscreen_game() -> Option<(u32, String)> {
         }
         let p = exe_path(pid)?;
         let lp = p.to_lowercase();
-        if lp.contains("\\windows\\") {
+        if lp.contains("\\windows\\") || lp.contains("\\windowsapps\\microsoft.") {
             return None;
         }
         let st = stem(&p);
@@ -222,16 +225,23 @@ fn now_s() -> u64 {
 pub fn start() {
     spawn("game", || {
         let mut tick = 0u32;
+        let mut fs_prev: Option<u32> = None;
         loop {
             let cur = current();
             // keep the current game while it runs
             let alive = cur.as_ref().map(|g| exe_path(g.pid).is_some()).unwrap_or(false);
             let mut next = if alive { cur.clone() } else { None };
             // a full-screen game in front wins (that's what you're playing right now)
-            if let Some((pid, p)) = fullscreen_game() {
+            let fs = fullscreen_game();
+            let fs_pid = fs.as_ref().map(|f| f.0);
+            let steady = fs_pid.is_some() && fs_pid == fs_prev;
+            fs_prev = fs_pid;
+            if let (true, Some((pid, p))) = (steady, fs) {
                 if next.as_ref().map(|g| g.pid) != Some(pid) {
                     next = Some(Game { pid, name: game_name(pid, &p), since: now_s() });
                 }
+            } else if fs_pid.is_some() && next.is_none() {
+                // a full-screen app just appeared: wait for the next check before counting it
             } else if next.is_none() && tick % 3 == 0 {
                 // scan the process list every ~15 s for a game in a library folder
                 next = processes().into_iter().find_map(|pid| library_game(pid).map(|p| Game { pid, name: game_name(pid, &p), since: now_s() }));
