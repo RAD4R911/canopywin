@@ -158,6 +158,7 @@ pub struct Island {
     idle_sig: String,
     idle_at: Instant,
     idle_v: f32,
+    peek_until: Option<Instant>, // stay-hidden mode: shown by a mouse flick until then
     regions: Vec<(R, Action)>,
     hover_act: Option<Action>,
     pub dirty: bool,
@@ -205,6 +206,7 @@ impl Island {
             idle_sig: String::new(),
             idle_at: now,
             idle_v: 0.0,
+            peek_until: None,
             regions: vec![],
             hover_act: None,
             dirty: true,
@@ -437,10 +439,22 @@ impl Island {
             self.dirty = true;
         }
     }
+    /// stay-hidden mode: the mouse was flicked to the top, slide the island out for a moment
+    pub fn peek(&mut self) {
+        self.peek_until = Some(Instant::now() + Duration::from_millis(1800));
+        self.idle_at = Instant::now();
+        if self.idle_v > 0.0 {
+            self.idle_v = 0.0;
+            self.pill = R::new(WIN_W / 2.0 - self.w.x / 2.0, self.mt.x, self.w.x, self.h.x.max(32.0));
+        }
+        self.dirty = true;
+    }
     pub fn mouse_leave(&mut self) {
         if !self.hovered {
             return;
         }
+        // stay-hidden mode: a short grace so the island doesn't vanish the instant the mouse slips off
+        self.peek_until = Some(Instant::now() + Duration::from_millis(1500));
         self.hovered = false;
         self.mouse = None;
         self.hover_act = None;
@@ -621,7 +635,15 @@ impl Island {
             self.idle_at = now;
         }
         let idle_due = self.idle_at + Duration::from_secs(10);
-        let target = if !busy && now >= idle_due { 1.0 } else { 0.0 };
+        let peeking = self.peek_until.map(|t| now < t).unwrap_or(false);
+        let target = if d.s.stealth {
+            // stay hidden; only a mouse flick (or using it) brings it out
+            if self.hovered || self.open || self.hold || self.pinned || pin_forever || peeking { 0.0 } else { 1.0 }
+        } else if !busy && now >= idle_due {
+            1.0
+        } else {
+            0.0
+        };
         if (self.idle_v - target).abs() > 0.001 {
             let step = dt / 0.5;
             self.idle_v = if target > self.idle_v { (self.idle_v + step).min(1.0) } else { (self.idle_v - step * 1.6).max(0.0) };
@@ -651,6 +673,7 @@ impl Island {
         nx(self.press.as_ref().filter(|p| !p.long && !p.moved).map(|p| p.t0 + Duration::from_millis(500)));
         if !busy && target == 0.0 {
             nx(Some(idle_due));
+            nx(self.peek_until.filter(|t| *t > now));
         }
         nx(d.ov_live().map(|o| o.until));
         let spark = visible
@@ -708,9 +731,14 @@ impl Island {
         self.pill = p;
         let alpha = 1.0 - k;
         if alpha < 0.02 {
-            // fully hidden: keep an invisible 3 px strip so moving the mouse to the top edge brings it back
-            g.rect(R::new(WIN_W / 2.0 - 105.0, 0.0, 210.0, 3.0), C(0.0, 0.0, 0.0, 2.0 / 255.0));
-            self.pill = R::new(WIN_W / 2.0 - 105.0, 0.0, 210.0, 4.0);
+            if d.s.stealth {
+                // stay-hidden mode: nothing to hover at all, only a flick brings it back
+                self.pill = R::new(-1000.0, 0.0, 0.0, 0.0);
+            } else {
+                // fully hidden: keep an invisible 3 px strip so moving the mouse to the top edge brings it back
+                g.rect(R::new(WIN_W / 2.0 - 105.0, 0.0, 210.0, 3.0), C(0.0, 0.0, 0.0, 2.0 / 255.0));
+                self.pill = R::new(WIN_W / 2.0 - 105.0, 0.0, 210.0, 4.0);
+            }
         } else {
             if alpha < 1.0 {
                 g.push_layer(None, alpha);

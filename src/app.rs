@@ -53,6 +53,7 @@ const M_DIAG: u32 = 191;
 const M_QUIT: u32 = 199;
 const M_CHECKIN: u32 = 107;
 const M_DISCORD: u32 = 108;
+const M_STEALTH: u32 = 109;
 /// small "hi" messages the island drops in now and then
 const CHECKINS: [&str; 10] = [
     "Hi 👋",
@@ -393,6 +394,17 @@ impl App {
             Ev::Fullscreen(fs) => {
                 self.d.fullscreen = fs;
                 self.apply_fs();
+                self.sync_stealth();
+            }
+            Ev::Flick(x, y) => {
+                if self.d.s.stealth {
+                    for i in &mut self.islands {
+                        let m = i.mon;
+                        if x >= m.left && x < m.right && y >= m.top && y < m.bottom {
+                            i.peek();
+                        }
+                    }
+                }
             }
             Ev::Priv { mic, cam, screen, muted, deaf } => {
                 let was_call = if self.d.in_call() { self.d.mic.clone() } else { None };
@@ -1093,8 +1105,12 @@ impl App {
         }
     }
 
+    fn sync_stealth(&self) {
+        crate::src_flick::set_on(self.d.s.stealth && !(self.d.s.hide_fs && self.d.fullscreen));
+    }
     pub fn tick(&mut self) {
         self.checkin();
+        self.sync_stealth();
         crate::src_viz::set_active(self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
         self.discord();
         let playing = self.d.media.playing;
@@ -1163,6 +1179,7 @@ impl App {
             sub(m, sm, &t("stopwatch"));
             sep(m);
             add(m, M_PIN, &t("pinOpen"), d.s.pin_open);
+            add(m, M_STEALTH, "Stay hidden \u{2014} flick the mouse to the top to show", d.s.stealth);
             add(m, M_HIDEFS, &t("hideFs"), d.s.hide_fs);
             add(m, M_HIDEOSD, &t("hideOsd"), d.s.hide_osd);
             add(m, M_CLIP, &t("clipAlert"), d.s.clip_alert);
@@ -1212,6 +1229,13 @@ impl App {
             M_CLIP => self.d.s.clip_alert = !self.d.s.clip_alert,
             M_WHEEL => self.d.s.wheel_volume = !self.d.s.wheel_volume,
             M_DISCORD => self.d.s.discord = !self.d.s.discord,
+            M_STEALTH => {
+                self.d.s.stealth = !self.d.s.stealth;
+                self.sync_stealth();
+                for i in &mut self.islands {
+                    i.dirty = true;
+                }
+            }
             M_CHECKIN => {
                 self.d.s.checkins = !self.d.s.checkins;
                 self.checkin_at = Instant::now() + Duration::from_secs(20 * 60);

@@ -14,10 +14,11 @@ pub struct Settings {
     pub migrated: bool,
     pub checkins: bool,
     pub discord: bool,
+    pub stealth: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: "auto".into(), hide_osd: true, hide_fs: true, clip_alert: true, pin_open: false, wheel_volume: true, widget_open: false, widget_pos: None, migrated: false, checkins: true, discord: true }
+        Settings { lang: "auto".into(), hide_osd: true, hide_fs: true, clip_alert: true, pin_open: false, wheel_volume: true, widget_open: false, widget_pos: None, migrated: false, checkins: true, discord: true, stealth: false }
     }
 }
 fn file() -> std::path::PathBuf {

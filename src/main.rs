@@ -24,6 +24,7 @@ mod src_notif;
 mod src_priv;
 mod src_sys;
 mod src_viz;
+mod src_flick;
 mod util;
 mod widget;
 
@@ -510,6 +511,7 @@ fn main() {
     // prints the visualizer bands for 4 s to %TEMP%\canopy-viz.txt (play some audio meanwhile)
     if std::env::args().any(|a| a == "--viz-test") {
         src_viz::start();
+        src_flick::start();
         src_viz::set_active(true);
         let mut out = String::new();
         for _ in 0..40 {

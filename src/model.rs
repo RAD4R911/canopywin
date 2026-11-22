@@ -110,6 +110,7 @@ pub enum Ev {
     LockKey { caps: bool, num: bool, changed_caps: bool },
     Kb(String),
     Fullscreen(bool),
+    Flick(i32, i32),
     Priv { mic: Option<Act>, cam: Option<Act>, screen: Option<Act>, muted: bool, deaf: bool },
     Notif { app: String, title: String, body: String },
     BtList(Vec<BtDev>),
