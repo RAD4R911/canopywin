@@ -54,6 +54,8 @@ const M_QUIT: u32 = 199;
 const M_CHECKIN: u32 = 107;
 const M_DISCORD: u32 = 108;
 const M_STEALTH: u32 = 109;
+const M_FLICK: u32 = 180;
+const M_KNOCK: u32 = 181;
 /// small "hi" messages the island drops in now and then
 const CHECKINS: [&str; 10] = [
     "Hi 👋",
@@ -397,6 +399,7 @@ impl App {
                 self.sync_stealth();
             }
             Ev::Flick(x, y) => {
+                logm(&format!("flick: event at {x},{y}, islands {:?}, fullscreen {}", self.islands.iter().map(|i| (i.mon.left, i.mon.top, i.mon.right, i.mon.bottom, i.hidden)).collect::<Vec<_>>(), self.d.fullscreen));
                 if self.d.s.stealth {
                     for i in &mut self.islands {
                         let m = i.mon;
@@ -1106,7 +1109,7 @@ impl App {
     }
 
     fn sync_stealth(&self) {
-        crate::src_flick::set_on(self.d.s.stealth && !(self.d.s.hide_fs && self.d.fullscreen));
+        crate::src_flick::set_on(self.d.s.stealth && !(self.d.s.hide_fs && self.d.fullscreen), self.d.s.flick, self.d.s.knock);
     }
     pub fn tick(&mut self) {
         self.checkin();
@@ -1179,7 +1182,12 @@ impl App {
             sub(m, sm, &t("stopwatch"));
             sep(m);
             add(m, M_PIN, &t("pinOpen"), d.s.pin_open);
-            add(m, M_STEALTH, "Stay hidden \u{2014} flick the mouse to the top to show", d.s.stealth);
+            let hm = CreatePopupMenu().unwrap_or_default();
+            add(hm, M_STEALTH, "Stay hidden", d.s.stealth);
+            sep(hm);
+            add(hm, M_FLICK, "Show with a fast flick to the top", d.s.flick);
+            add(hm, M_KNOCK, "Show with a knock-knock on the top edge", d.s.knock);
+            sub(m, hm, "Stay hidden");
             add(m, M_HIDEFS, &t("hideFs"), d.s.hide_fs);
             add(m, M_HIDEOSD, &t("hideOsd"), d.s.hide_osd);
             add(m, M_CLIP, &t("clipAlert"), d.s.clip_alert);
@@ -1229,6 +1237,14 @@ impl App {
             M_CLIP => self.d.s.clip_alert = !self.d.s.clip_alert,
             M_WHEEL => self.d.s.wheel_volume = !self.d.s.wheel_volume,
             M_DISCORD => self.d.s.discord = !self.d.s.discord,
+            M_FLICK => {
+                self.d.s.flick = !self.d.s.flick;
+                self.sync_stealth();
+            }
+            M_KNOCK => {
+                self.d.s.knock = !self.d.s.knock;
+                self.sync_stealth();
+            }
             M_STEALTH => {
                 self.d.s.stealth = !self.d.s.stealth;
                 self.sync_stealth();

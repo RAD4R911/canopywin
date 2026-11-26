@@ -441,7 +441,7 @@ impl Island {
     }
     /// stay-hidden mode: the mouse was flicked to the top, slide the island out for a moment
     pub fn peek(&mut self) {
-        self.peek_until = Some(Instant::now() + Duration::from_millis(1800));
+        self.peek_until = Some(Instant::now() + Duration::from_secs(10));
         self.idle_at = Instant::now();
         if self.idle_v > 0.0 {
             self.idle_v = 0.0;
@@ -454,7 +454,8 @@ impl Island {
             return;
         }
         // stay-hidden mode: a short grace so the island doesn't vanish the instant the mouse slips off
-        self.peek_until = Some(Instant::now() + Duration::from_millis(1500));
+        let grace = Instant::now() + Duration::from_millis(1500);
+        self.peek_until = Some(self.peek_until.map(|t| t.max(grace)).unwrap_or(grace));
         self.hovered = false;
         self.mouse = None;
         self.hover_act = None;

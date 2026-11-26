@@ -511,7 +511,6 @@ fn main() {
     // prints the visualizer bands for 4 s to %TEMP%\canopy-viz.txt (play some audio meanwhile)
     if std::env::args().any(|a| a == "--viz-test") {
         src_viz::start();
-        src_flick::start();
         src_viz::set_active(true);
         let mut out = String::new();
         for _ in 0..40 {
@@ -608,6 +607,7 @@ fn main() {
         discord::start();
         src_game::start();
         src_viz::start();
+        src_flick::start();
         util::spawn("probe", || post(Ev::Hw(src_sys::probe())));
 
         SetTimer(main, ID_TICK, 1000, None);
