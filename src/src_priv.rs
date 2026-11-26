@@ -28,6 +28,34 @@ pub fn is_call_app(a: &str) -> bool {
 
 const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
+/// lower-case exe names (without .exe) of every running process
+fn running() -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return set };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                let n = from_wide(&e.szExeFile).to_lowercase();
+                set.insert(n.strip_suffix(".exe").unwrap_or(&n).to_string());
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    set
+}
+
+// apps that capture the screen for their own tools, not to share it
+const NOT_SHARING: &[&str] = &[
+    "snippingtool", "screenclippinghost", "screensketch", "gamebar", "gamebarftserver", "xboxpcapp", "radeonsoftware",
+    "amdrsserv", "amdow", "nvcontainer", "nvidia share", "nvidia overlay", "explorer", "searchhost", "shellexperiencehost",
+    "startmenuexperiencehost", "textinputhost", "applicationframehost", "powertoys", "powertoys.screenruler", "magnify",
+    "sharex", "lightshot", "greenshot", "steamwebhelper", "steam", "medal", "outplayed", "overwolf", "canopywin",
+];
+
 fn collect(k: &Key, out: &mut Vec<Act>, depth: u32) {
     for sub in reg_subkeys(k) {
         let Some(sk) = reg_open(k.0, &sub, false) else { continue };
@@ -48,10 +76,16 @@ fn collect(k: &Key, out: &mut Vec<Act>, depth: u32) {
         out.push(Act { app: name, since });
     }
 }
-fn in_use(kind: &str) -> Vec<Act> {
+fn in_use(kind: &str, procs: &std::collections::HashSet<String>) -> Vec<Act> {
     let mut v = vec![];
     if let Some(k) = reg_open(HKEY_CURRENT_USER, &format!(r"{BASE}\{kind}"), false) {
         collect(&k, &mut v, 0);
+    }
+    // an app that crashed leaves "in use" behind: only count apps that are still running
+    // (packaged apps like "MicrosoftTeams_8wekyb3d8bbwe" can't be matched by name, keep those)
+    v.retain(|a| a.app.contains('_') || procs.contains(&a.app.to_lowercase()));
+    if kind.starts_with("graphicsCapture") {
+        v.retain(|a| !NOT_SHARING.contains(&a.app.to_lowercase().as_str()));
     }
     // a call app wins over any other app that happens to hold the device
     v.sort_by(|a, b| is_call_app(&b.app).cmp(&is_call_app(&a.app)).then(a.since.cmp(&b.since)));
@@ -127,8 +161,36 @@ fn udp_counts(pids: &HashMap<u32, &'static str>) -> HashMap<&'static str, u32> {
     c
 }
 
+/// processes with an active audio stream (playing or recording) on any device
+fn audio_pids() -> std::collections::HashSet<u32> {
+    use windows::Win32::Media::Audio::*;
+    let mut set = std::collections::HashSet::new();
+    unsafe {
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return set };
+        let Ok(devs) = en.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE) else { return set };
+        for i in 0..devs.GetCount().unwrap_or(0) {
+            let Ok(dev) = devs.Item(i) else { continue };
+            let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(list) = mgr.GetSessionEnumerator() else { continue };
+            for j in 0..list.GetCount().unwrap_or(0) {
+                let Ok(ctl) = list.GetSession(j) else { continue };
+                if ctl.GetState().map(|s| s != AudioSessionStateActive).unwrap_or(true) {
+                    continue;
+                }
+                if let Ok(c2) = ctl.cast::<IAudioSessionControl2>() {
+                    if let Ok(pid) = c2.GetProcessId() {
+                        set.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+    set
+}
+
 #[derive(Default, Clone, PartialEq, Debug)]
 struct Dui {
+    voice: bool, // the "Disconnect" button of a voice connection is there
     cam: bool,
     stream: bool,
     muted: bool,
@@ -181,7 +243,7 @@ impl DiscordUi {
     fn new() -> Option<DiscordUi> {
         unsafe {
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-            let names = ["Turn Off Camera", "Stop Streaming", "Stop Sharing", "Stop Sharing Screen", "Mute", "Unmute", "Deafen", "Undeafen"];
+            let names = ["Turn Off Camera", "Stop Streaming", "Stop Sharing", "Stop Sharing Screen", "Mute", "Unmute", "Deafen", "Undeafen", "Disconnect"];
             let mut cond: Option<IUIAutomationCondition> = None;
             for n in names {
                 let v = VARIANT::from(BSTR::from(n));
@@ -227,7 +289,9 @@ impl DiscordUi {
                                 .map(|s| s == ToggleState_On)
                                 .unwrap_or(false)
                         };
-                        if nm == "turn off camera" {
+                        if nm == "disconnect" {
+                            d.voice = true;
+                        } else if nm == "turn off camera" {
                             d.cam = true;
                         } else if nm.starts_with("stop sharing") || nm == "stop streaming" {
                             d.stream = true;
@@ -265,6 +329,11 @@ pub fn start() {
         let mut last_udp = Instant::now() - Duration::from_secs(60);
         let mut udp: HashMap<&'static str, u32> = HashMap::new();
         let mut discord_pids: Vec<u32> = vec![];
+        // how many socket checks in a row each app also had live audio (a notification sound is one blip)
+        let mut aud_streak: HashMap<&'static str, u32> = HashMap::new();
+        let mut voice_apps: std::collections::HashSet<&'static str> = Default::default();
+        let mut procs = running();
+        let mut discord_sock = false;
         let mut dui_obj: Option<DiscordUi> = None;
         let mut dui = Dui::default();
         let mut last_dui = Instant::now() - Duration::from_secs(60);
@@ -276,7 +345,26 @@ pub fn start() {
             if last_udp.elapsed() >= Duration::from_secs(3) {
                 last_udp = Instant::now();
                 let pids = call_pids();
+                procs = running();
                 udp = udp_counts(&pids);
+                discord_sock = udp.contains_key("Discord");
+                let aud = if udp.is_empty() { Default::default() } else { audio_pids() };
+                let live: std::collections::HashSet<&'static str> = pids.iter().filter(|(p, _)| aud.contains(p)).map(|(_, a)| *a).collect();
+                for k in udp.keys() {
+                    if live.contains(k) {
+                        *aud_streak.entry(*k).or_default() += 1;
+                    } else {
+                        aud_streak.remove(k);
+                    }
+                }
+                aud_streak.retain(|k, _| udp.contains_key(k));
+                // a call: voice sockets plus sound flowing for two checks in a row (~6 s), or Discord's own Disconnect button
+                udp.retain(|k, _| aud_streak.get(k).copied().unwrap_or(0) >= 2 || (*k == "Discord" && dui.voice));
+                let prev_voice = voice_apps.clone();
+                voice_apps = udp.keys().copied().collect();
+                if voice_apps != prev_voice {
+                    logm(&format!("calls: voice apps now {:?} (sockets+audio)", voice_apps));
+                }
                 let now = now_ms();
                 for k in udp.keys() {
                     udp_since.entry(*k).or_insert(now);
@@ -288,7 +376,7 @@ pub fn start() {
             }
             // Discord's call buttons every 2 s, only while Discord holds a voice connection
             let discord_voice = udp_seen.contains_key("Discord");
-            if discord_voice {
+            if discord_voice || discord_sock {
                 if last_dui.elapsed() >= Duration::from_secs(2) {
                     last_dui = Instant::now();
                     if dui_obj.is_none() {
@@ -320,9 +408,9 @@ pub fn start() {
                 reg_dirty = false;
                 last_reg = Instant::now();
                 regc = (
-                    in_use("microphone").into_iter().next(),
-                    in_use("webcam").into_iter().next(),
-                    in_use("graphicsCaptureProgrammatic").into_iter().next().or_else(|| in_use("graphicsCaptureWithoutBorder").into_iter().next()),
+                    in_use("microphone", &procs).into_iter().next(),
+                    in_use("webcam", &procs).into_iter().next(),
+                    in_use("graphicsCaptureProgrammatic", &procs).into_iter().next().or_else(|| in_use("graphicsCaptureWithoutBorder", &procs).into_iter().next()),
                 );
             }
             let (mic_r, cam_r, scr_r) = regc.clone();
@@ -331,6 +419,8 @@ pub fn start() {
                 mic = Some(Act { app: "Discord".into(), since: *udp_since.get("Discord").unwrap_or(&now_ms()) });
             }
             let cam = cam_r.or_else(|| if dcam { Some(Act { app: "Discord".into(), since: *dui_since.get("cam").unwrap_or(&now_ms()) }) } else { None });
+            let in_call_now = mic.as_ref().map(|m| is_call_app(&m.app)).unwrap_or(false);
+            let scr_r = scr_r.filter(|s| !is_call_app(&s.app) || in_call_now);
             let screen = scr_r.or_else(|| if dstream { Some(Act { app: "Discord".into(), since: *dui_since.get("stream").unwrap_or(&now_ms()) }) } else { None });
             METER_ON.store(mic.is_some(), Ordering::Relaxed);
             let (muted, deaf) = if discord_voice { (dui.muted || dui.deaf, dui.deaf) } else { (false, false) };

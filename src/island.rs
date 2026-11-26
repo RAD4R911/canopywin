@@ -364,7 +364,7 @@ impl Island {
         if d.media.active && d.media.playing {
             a.push(Item::Music);
         }
-        if !ic && d.mic.is_some() {
+        if !ic && d.mic.is_some() && d.s.mic_item {
             a.push(Item::Mic);
         }
         if d.timer.is_some() {
@@ -440,8 +440,8 @@ impl Island {
         }
     }
     /// stay-hidden mode: the mouse was flicked to the top, slide the island out for a moment
-    pub fn peek(&mut self) {
-        self.peek_until = Some(Instant::now() + Duration::from_secs(10));
+    pub fn peek(&mut self, secs: u32) {
+        self.peek_until = Some(Instant::now() + Duration::from_secs(secs.max(1) as u64));
         self.idle_at = Instant::now();
         if self.idle_v > 0.0 {
             self.idle_v = 0.0;
@@ -635,12 +635,12 @@ impl Island {
             self.idle_sig = sig;
             self.idle_at = now;
         }
-        let idle_due = self.idle_at + Duration::from_secs(10);
+        let idle_due = self.idle_at + Duration::from_secs(d.s.idle_secs.max(1) as u64);
         let peeking = self.peek_until.map(|t| now < t).unwrap_or(false);
         let target = if d.s.stealth {
             // stay hidden; only a mouse flick (or using it) brings it out
             if self.hovered || self.open || self.hold || self.pinned || pin_forever || peeking { 0.0 } else { 1.0 }
-        } else if !busy && now >= idle_due {
+        } else if !busy && d.s.idle_secs > 0 && now >= idle_due {
             1.0
         } else {
             0.0
@@ -1039,7 +1039,7 @@ impl Island {
                     }
                 }
                 Chunk::Wave(c, n, play) => {
-                    let bands = crate::src_viz::bands();
+                    let bands = if d.s.viz { crate::src_viz::bands() } else { None };
                     for b in 0..*n {
                         let hh = wave_h(b, *n, *play, t, bands);
                         g.rrect(R::new(x + b as f32 * 4.0, cy - hh / 2.0, 2.0, hh), 1.0, *c);
@@ -1211,7 +1211,7 @@ impl Island {
         let accent = d.art.as_ref().map(|a| a.accent).unwrap_or(WAVE);
         let t = anim_t();
         let wx = c.x + c.w - wave_w;
-        let bands = crate::src_viz::bands();
+        let bands = if d.s.viz { crate::src_viz::bands() } else { None };
         for b in 0..5 {
             let hh = wave_h(b, 5, d.media.playing, t, bands);
             g.rrect(R::new(wx + b as f32 * 4.0, c.y + row_h / 2.0 - hh / 2.0, 2.0, hh), 1.0, accent);

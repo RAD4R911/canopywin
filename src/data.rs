@@ -91,7 +91,7 @@ impl Data {
         crate::i18n::t(&self.lang, k)
     }
     pub fn in_call(&self) -> bool {
-        self.mic.as_ref().map(|m| crate::src_priv::is_call_app(&m.app)).unwrap_or(false)
+        self.s.calls && self.mic.as_ref().map(|m| crate::src_priv::is_call_app(&m.app)).unwrap_or(false)
     }
     pub fn media_pos(&self) -> f64 {
         let m = &self.media;

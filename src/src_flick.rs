@@ -15,8 +15,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 static ON: AtomicBool = AtomicBool::new(false);
 static FLICK: AtomicBool = AtomicBool::new(true);
 static KNOCK: AtomicBool = AtomicBool::new(true);
+static SENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+/// share of the screen height the flick must cover: easy / normal / hard
+fn min_travel() -> f32 {
+    [0.14, MIN_TRAVEL, 0.32][(SENS.load(Ordering::Relaxed) as usize).min(2)]
+}
 
-pub fn set_on(on: bool, flick: bool, knock: bool) {
+pub fn set_on(on: bool, flick: bool, knock: bool, sens: u32) {
+    SENS.store(sens, Ordering::Relaxed);
     FLICK.store(flick, Ordering::Relaxed);
     KNOCK.store(knock, Ordering::Relaxed);
     let on = on && (flick || knock);
@@ -69,8 +75,8 @@ pub fn start() {
                             let low = hist.iter().map(|h| h.2).max().unwrap_or(p.y);
                             let share = (low - p.y) as f32 / mh;
                             let knock = last_tap.map(|t| now.duration_since(t) <= KNOCK_GAP).unwrap_or(false) && dip <= KNOCK_DIP;
-                            logm(&format!("flick: hit top at {},{} travel {:.2} (flick needs {:.2}) dip {} knock {}", p.x, p.y, share, MIN_TRAVEL, dip, knock));
-                            if (share >= MIN_TRAVEL && FLICK.load(Ordering::Relaxed)) || (knock && KNOCK.load(Ordering::Relaxed)) {
+                            logm(&format!("flick: hit top at {},{} travel {:.2} (flick needs {:.2}) dip {} knock {}", p.x, p.y, share, min_travel(), dip, knock));
+                            if (share >= min_travel() && FLICK.load(Ordering::Relaxed)) || (knock && KNOCK.load(Ordering::Relaxed)) {
                                 post(Ev::Flick(p.x, p.y));
                                 last_tap = None;
                             } else {

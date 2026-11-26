@@ -25,6 +25,7 @@ mod src_priv;
 mod src_sys;
 mod src_viz;
 mod src_flick;
+mod settings_ui;
 mod util;
 mod widget;
 
@@ -92,6 +93,120 @@ pub fn create_island_window() -> Option<HWND> {
 }
 pub fn create_widget_window() -> Option<HWND> {
     create("CanopyWidget", WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+}
+
+pub fn create_settings_window() -> Option<HWND> {
+    let c = wide("CanopySettings");
+    let t = wide("CanopyWin Settings");
+    unsafe { CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, PCWSTR(c.as_ptr()), PCWSTR(t.as_ptr()), WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0, 0, 10, 10, None, None, hinst(), None).ok() }
+}
+
+// ---------- settings window ----------
+extern "system" fn settings_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_NCHITTEST => {
+                let drag = with_app(|a| {
+                    let sw = a.settings_win.as_ref()?;
+                    let mut rc = RECT::default();
+                    let _ = GetWindowRect(h, &mut rc);
+                    let (x, y) = ((lo(l) - rc.left) as f32 / sw.scale, (hi(l) - rc.top) as f32 / sw.scale);
+                    Some(sw.is_drag(x, y))
+                })
+                .flatten()
+                .unwrap_or(false);
+                return LRESULT(if drag { HTCAPTION } else { HTCLIENT } as isize);
+            }
+            WM_MOUSEMOVE => {
+                with_app(|a| {
+                    if let Some(sw) = &mut a.settings_win {
+                        let (x, y) = (lo(l) as f32 / sw.scale, hi(l) as f32 / sw.scale);
+                        let hh = sw.hit(x, y);
+                        sw.set_hover(hh);
+                        let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                        let _ = TrackMouseEvent(&mut t);
+                    }
+                    a.pump();
+                });
+                return LRESULT(0);
+            }
+            0x02A3 | WM_NCMOUSEMOVE => { // WM_MOUSELEAVE
+                with_app(|a| {
+                    if let Some(sw) = &mut a.settings_win {
+                        sw.set_hover(None);
+                    }
+                    a.pump();
+                });
+            }
+            WM_SETCURSOR => {
+                let btn = with_app(|a| a.settings_win.as_ref().map(|s| s.hover.is_some())).flatten().unwrap_or(false);
+                if btn { gfx::cursor_hand() } else { gfx::cursor_arrow() }
+                return LRESULT(1);
+            }
+            WM_LBUTTONDOWN => {
+                SetCapture(h);
+                with_app(|a| {
+                    if let Some(sw) = &mut a.settings_win {
+                        let (x, y) = (lo(l) as f32 / sw.scale, hi(l) as f32 / sw.scale);
+                        sw.press = sw.hit(x, y);
+                    }
+                });
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                let quit_main = with_app(|a| {
+                    let sw = a.settings_win.as_mut()?;
+                    let (x, y) = (lo(l) as f32 / sw.scale, hi(l) as f32 / sw.scale);
+                    let p = sw.press.take()?;
+                    if sw.hit(x, y) != Some(p) {
+                        return None;
+                    }
+                    a.settings_click(p).then_some(a.main)
+                })
+                .flatten();
+                if let Some(main) = quit_main {
+                    quit(main);
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((w.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0 * 70.0;
+                with_app(|a| {
+                    if let Some(sw) = &mut a.settings_win {
+                        sw.wheel(delta);
+                    }
+                    a.pump();
+                });
+                return LRESULT(0);
+            }
+            WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => {
+                with_app(|a| a.close_settings());
+                return LRESULT(0);
+            }
+            WM_CLOSE => {
+                with_app(|a| a.close_settings());
+                return LRESULT(0);
+            }
+            WM_NCLBUTTONDBLCLK => return LRESULT(0),
+            WM_DPICHANGED => {
+                with_app(|a| {
+                    if let Some(sw) = &mut a.settings_win {
+                        sw.scale = ((w.0 & 0xFFFF) as f32 / 96.0).max(1.0);
+                        sw.dirty = true;
+                        let (pw, ph) = sw.px();
+                        let mut rc = RECT::default();
+                        let _ = GetWindowRect(h, &mut rc);
+                        let _ = SetWindowPos(h, None, rc.left, rc.top, pw, ph, SWP_NOACTIVATE | SWP_NOZORDER);
+                    }
+                    a.pump();
+                });
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(h, m, w, l)
+    }
 }
 
 fn set_transparent(h: HWND, on: bool) {
@@ -425,7 +540,12 @@ extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_APP_TRAY => {
                 let ev = (l.0 & 0xFFFF) as u32;
-                if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP || ev == WM_CONTEXTMENU {
+                if ev == WM_LBUTTONUP {
+                    // left click: the settings window; right click: the quick menu
+                    with_app(|a| a.open_settings());
+                    return LRESULT(0);
+                }
+                if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                     let menu = with_app(|a| a.build_menu());
                     if let Some(menu) = menu {
                         let mut p = POINT::default();
@@ -540,6 +660,7 @@ fn main() {
         register("CanopyMain", Some(main_proc));
         register("CanopyIsland", Some(island_proc));
         register("CanopyWidget", Some(widget_proc));
+        register("CanopySettings", Some(settings_proc));
         reply::register();
         let Some(main) = create("CanopyMain", WS_EX_TOOLWINDOW) else { return };
         MAIN_HWND.store(main.0 as isize, Ordering::SeqCst);
@@ -591,6 +712,9 @@ fn main() {
             if widget_open {
                 a.d.s.widget_open = false;
                 a.toggle_widget();
+            }
+            if std::env::args().any(|x| x == "--settings") {
+                a.open_settings();
             }
         });
 

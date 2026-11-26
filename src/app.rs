@@ -56,6 +56,7 @@ const M_DISCORD: u32 = 108;
 const M_STEALTH: u32 = 109;
 const M_FLICK: u32 = 180;
 const M_KNOCK: u32 = 181;
+const M_SETTINGS: u32 = 182;
 /// small "hi" messages the island drops in now and then
 const CHECKINS: [&str; 10] = [
     "Hi 👋",
@@ -98,6 +99,7 @@ pub struct App {
     pub g: Gfx,
     pub islands: Vec<Island>,
     pub widget: Option<Widget>,
+    pub settings_win: Option<crate::settings_ui::SettingsWin>,
     pub audio: Option<crate::src_audio::Audio>,
     pub main: HWND,
     rx: Receiver<Ev>,
@@ -171,6 +173,7 @@ impl App {
             wheel_acc: 0,
             hotkeys: false,
             tray_icon: HICON::default(),
+            settings_win: None,
         };
         a.d.vol = a.audio.as_ref().and_then(|x| x.state());
         a.read_battery(false);
@@ -335,7 +338,7 @@ impl App {
                 // a new song pops the island open for 3 s (not on start-up)
                 let key = format!("{}|{}", m.title, m.artist);
                 let old_key = format!("{}|{}", self.d.media.title, self.d.media.artist);
-                let pop_open = m.active && key != old_key && key != "|" && !self.first_media && self.prev_key.is_some();
+                let pop_open = self.d.s.song_pop && m.active && key != old_key && key != "|" && !self.first_media && self.prev_key.is_some();
                 if m.active && key != "|" {
                     self.prev_key = Some(key);
                 }
@@ -380,7 +383,9 @@ impl App {
                         self.d.vol = a.state();
                         let low = n.to_lowercase();
                         let head = ["head", "buds", "airpod", "earbud", "bluetooth", "hands-free", "handsfree", "headset", "casque", "سماع"].iter().any(|k| low.contains(k));
-                        self.pop_all(if head { icons::headphones() } else { icons::speaker_dev() }, n, None, WHITE);
+                        if self.d.s.dev_pops {
+                            self.pop_all(if head { icons::headphones() } else { icons::speaker_dev() }, n, None, WHITE);
+                        }
                     }
                 }
             }
@@ -390,6 +395,9 @@ impl App {
                 self.show_ov(k, 1600);
             }
             Ev::Kb(c) => {
+                if !self.d.s.kb_pops {
+                    return;
+                }
                 let s = format!("{} · {}", t(&self.d, "keyboard"), c);
                 self.pop_all(icons::keyboard(), s, None, WHITE);
             }
@@ -401,10 +409,11 @@ impl App {
             Ev::Flick(x, y) => {
                 logm(&format!("flick: event at {x},{y}, islands {:?}, fullscreen {}", self.islands.iter().map(|i| (i.mon.left, i.mon.top, i.mon.right, i.mon.bottom, i.hidden)).collect::<Vec<_>>(), self.d.fullscreen));
                 if self.d.s.stealth {
+                    let ps = self.d.s.peek_secs;
                     for i in &mut self.islands {
                         let m = i.mon;
                         if x >= m.left && x < m.right && y >= m.top && y < m.bottom {
-                            i.peek();
+                            i.peek(ps);
                         }
                     }
                 }
@@ -413,20 +422,20 @@ impl App {
                 let was_call = if self.d.in_call() { self.d.mic.clone() } else { None };
                 let was_share = self.d.screen.clone();
                 self.d.mic = mic;
-                self.d.cam = cam;
-                self.d.screen = screen;
+                self.d.cam = cam.filter(|_| self.d.s.cam);
+                self.d.screen = screen.filter(|_| self.d.s.share);
                 self.d.muted = muted;
                 self.d.deaf = deaf;
                 // a short "how long was that" when a call or a stream ends
                 if let Some(c) = was_call.filter(|_| !self.d.in_call()) {
                     let dur = now_ms() - c.since;
-                    if dur > 15_000 {
+                    if dur > 15_000 && self.d.s.call_pop {
                         let s = format!("Call ended · {}", fmt_long(dur));
                         self.pop_all(icons::phone("#ff453a"), s, None, WHITE);
                     }
                 } else if let Some(sh) = was_share.filter(|_| self.d.screen.is_none()) {
                     let dur = now_ms() - sh.since;
-                    if dur > 15_000 {
+                    if dur > 15_000 && self.d.s.call_pop {
                         let s = format!("Stream ended · {}", fmt_long(dur));
                         self.pop_all(icons::share("#5e9eff"), s, None, WHITE);
                     }
@@ -441,6 +450,9 @@ impl App {
                 self.dirty_all();
             }
             Ev::Notif { app, title, body } => {
+                if !self.d.s.notifs {
+                    return;
+                }
                 for i in &mut self.islands {
                     i.show_notif(&app, &title, &body, &self.d);
                 }
@@ -450,6 +462,9 @@ impl App {
                 self.dirty_all();
             }
             Ev::BtPop { name, level, gone, low } => {
+                if !self.d.s.bt_pops {
+                    return;
+                }
                 if gone {
                     let s = format!("{} · {}", name, t(&self.d, "btOff"));
                     self.pop_all(icons::bt(), s, None, WHITE);
@@ -462,7 +477,7 @@ impl App {
                 }
             }
             Ev::Wifi(w, changed) => {
-                if changed {
+                if changed && self.d.s.net_pops {
                     let s = if w.connected { format!("{} · {}", t(&self.d, "wifiOn"), w.ssid) } else { t(&self.d, "wifiOff") };
                     self.pop_all(icons::wifi(w.connected), s, if w.connected { Some(w.signal) } else { None }, WHITE);
                 }
@@ -470,7 +485,7 @@ impl App {
                 self.dirty_all();
             }
             Ev::Online(o) => {
-                if self.d.online.is_some() && self.d.online != Some(o) {
+                if self.d.s.net_pops && self.d.online.is_some() && self.d.online != Some(o) {
                     let s = t(&self.d, if o { "online" } else { "offline" });
                     self.pop_all(icons::wifi(o), s, None, WHITE);
                 }
@@ -481,6 +496,9 @@ impl App {
                 self.dirty_all();
             }
             Ev::DlDone(n) => {
+                if !self.d.s.dl_pops {
+                    return;
+                }
                 let s = format!("{} · {}", t(&self.d, "dlDone"), n);
                 self.pop_all(icons::download(), s, None, WHITE);
             }
@@ -501,10 +519,16 @@ impl App {
                 self.pop_all(icons::moon(), s, None, WHITE);
             }
             Ev::Vpn(b) => {
+                if !self.d.s.net_pops {
+                    return;
+                }
                 let s = t(&self.d, if b { "vpnOn" } else { "vpnOff" });
                 self.pop_all(icons::shield(), s, None, WHITE);
             }
             Ev::Radio { wifi, bt } => {
+                if !self.d.s.net_pops {
+                    return;
+                }
                 if !wifi {
                     let s = t(&self.d, "wifiOff");
                     self.pop_all(icons::wifi(false), s, None, WHITE);
@@ -925,7 +949,7 @@ impl App {
     pub fn pump(&mut self) {
         let now = Instant::now();
         // start listening the moment music plays (not on the next 1 s tick), so the bars are in sync from the start
-        crate::src_viz::set_active(self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
+        crate::src_viz::set_active(self.d.s.viz && self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
         let typing = crate::reply::is_open();
         for i in &mut self.islands {
             if i.hold != typing {
@@ -971,6 +995,14 @@ impl App {
         if let Some(w) = &mut self.widget {
             if w.dirty {
                 w.render(&self.d, &self.g);
+            }
+        }
+        if let Some(sw) = &mut self.settings_win {
+            if sw.dirty {
+                let s = &self.d.s;
+                let lang = if s.lang == "auto" { "Automatic".to_string() } else { crate::i18n::name(&s.lang) };
+                let v = crate::settings_ui::View { s, login: settings::autostart_enabled(), widget: self.widget.is_some(), lang };
+                sw.render(&self.g, &v);
             }
         }
         if *self.g.broken.borrow() {
@@ -1037,6 +1069,7 @@ impl App {
         } else {
             None
         };
+        let claude = claude.filter(|_| d.s.dc_claude);
         let badge = claude.as_ref().map(|(l, _)| {
             let n = d.claude.len();
             let l = l.trim_start_matches("✳ ").to_string();
@@ -1048,7 +1081,8 @@ impl App {
         } else {
             None
         };
-        let game = crate::src_game::current();
+        let song = song.filter(|_| d.s.dc_song);
+        let game = crate::src_game::current().filter(|_| d.s.dc_game);
         // Discord gives two lines (+ a badge). Game, Claude and song all fit:
         //   game + Claude + song -> "🎮 Game · ✳ Claude working" / "🎵 song"
         //   any two              -> one per line
@@ -1070,11 +1104,13 @@ impl App {
         if lines.len() < 2 && d.timer.is_some() {
             lines.push("⏱ Timer running".into());
         }
-        if lines.is_empty() {
+        let idle = lines.is_empty();
+        if idle {
             lines.push("Dynamic Island for Windows".into());
         }
         let p = crate::discord::Presence {
-            on: d.s.discord,
+            on: d.s.discord && (d.s.dc_idle || !idle),
+            elapsed: d.s.dc_timer,
             details: lines[0].clone(),
             state: lines.get(1).cloned().unwrap_or_default(),
             start: game.map(|g| g.since),
@@ -1088,8 +1124,9 @@ impl App {
         if now < self.checkin_at {
             return;
         }
-        let jitter = (now_ms() as u64 / 1000) % (15 * 60);
-        self.checkin_at = now + Duration::from_secs(20 * 60 + jitter);
+        let mins = self.d.s.checkin_mins.max(5) as u64;
+        let jitter = (now_ms() as u64 / 1000) % (mins * 30);
+        self.checkin_at = now + Duration::from_secs(mins * 60 + jitter);
         if !self.d.s.checkins || self.d.fullscreen || self.islands.iter().any(|i| i.notif.is_some()) {
             return;
         }
@@ -1108,13 +1145,164 @@ impl App {
         }
     }
 
+    // ---------- settings window ----------
+    pub fn open_settings(&mut self) {
+        if let Some(sw) = &self.settings_win {
+            unsafe {
+                let _ = ShowWindow(sw.hwnd, SW_RESTORE);
+                let _ = SetWindowPos(sw.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetWindowPos(sw.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetForegroundWindow(sw.hwnd);
+            }
+            return;
+        }
+        let Some(h) = crate::create_settings_window() else {
+            logm(&format!("settings: window create failed: {}", last_err()));
+            return;
+        };
+        let scale = unsafe { GetDpiForWindow(h) as f32 / 96.0 }.max(1.0);
+        let mut sw = crate::settings_ui::SettingsWin::new(h, scale);
+        let (pw, ph) = sw.px();
+        unsafe {
+            let mut wa = RECT::default();
+            let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+            let (x, y) = (wa.left + (wa.right - wa.left - pw) / 2, wa.top + (wa.bottom - wa.top - ph) / 2);
+            let _ = SetWindowPos(h, None, x, y, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+            if !self.tray_icon.is_invalid() {
+                SendMessageW(h, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(self.tray_icon.0 as isize));
+                SendMessageW(h, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(self.tray_icon.0 as isize));
+            }
+        }
+        sw.dirty = true;
+        self.settings_win = Some(sw);
+        self.pump();
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOW);
+            // come to the front even when Windows doesn't hand us the focus
+            let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetForegroundWindow(h);
+        }
+    }
+    pub fn close_settings(&mut self) {
+        if let Some(sw) = self.settings_win.take() {
+            unsafe {
+                let _ = DestroyWindow(sw.hwnd);
+            }
+        }
+    }
+    /// a click in the settings window; true = quit the app
+    pub fn settings_click(&mut self, hit: crate::settings_ui::Hit) -> bool {
+        use crate::settings_ui::Hit;
+        match hit {
+            Hit::Close => {
+                self.close_settings();
+                false
+            }
+            Hit::Page(p) => {
+                if let Some(sw) = &mut self.settings_win {
+                    sw.go(p);
+                }
+                self.pump();
+                false
+            }
+            Hit::Row(i, dir) => {
+                let page = self.settings_win.as_ref().map(|s| s.page).unwrap_or(0);
+                let opt = {
+                    let s = &self.d.s;
+                    let v = crate::settings_ui::View { s, login: false, widget: false, lang: String::new() };
+                    crate::settings_ui::rows(page, &v).get(i).filter(|r| r.enabled).map(|r| r.opt)
+                };
+                match opt {
+                    Some(o) => self.set_opt(o, dir),
+                    None => false,
+                }
+            }
+        }
+    }
+    fn set_opt(&mut self, o: crate::settings_ui::Opt, dir: i32) -> bool {
+        use crate::settings_ui::{cycle, Opt::*, CHECKIN, IDLE, PEEK};
+        let menu = match o {
+            Login => Some(M_LOGIN),
+            Pin => Some(M_PIN),
+            HideFs => Some(M_HIDEFS),
+            HideOsd => Some(M_HIDEOSD),
+            Wheel => Some(M_WHEEL),
+            Clip => Some(M_CLIP),
+            Widget => Some(M_WIDGET),
+            Stealth => Some(M_STEALTH),
+            Flick => Some(M_FLICK),
+            Knock => Some(M_KNOCK),
+            Discord => Some(M_DISCORD),
+            Checkins => Some(M_CHECKIN),
+            Redetect => Some(M_REDETECT),
+            Report => Some(M_DIAG),
+            Quit => Some(M_QUIT),
+            _ => None,
+        };
+        if let Some(id) = menu {
+            let q = self.menu_cmd(id);
+            if !q {
+                self.discord();
+            }
+            return q;
+        }
+        let s = &mut self.d.s;
+        match o {
+            Lang => {
+                let mut list = vec!["auto".to_string()];
+                list.extend(crate::i18n::langs());
+                let i = list.iter().position(|x| *x == s.lang).unwrap_or(0) as i32;
+                let n = list.len() as i32;
+                let step = if dir == 0 { 1 } else { dir };
+                s.lang = list[(((i + step) % n + n) % n) as usize].clone();
+                apply_lang(&mut self.d);
+            }
+            Idle => s.idle_secs = cycle(&IDLE, s.idle_secs, dir),
+            Peek => s.peek_secs = cycle(&PEEK, s.peek_secs, dir),
+            FlickSens => s.flick_sens = cycle(&[0u32, 1, 2], s.flick_sens.min(2), dir),
+            CheckinMins => s.checkin_mins = cycle(&CHECKIN, s.checkin_mins, dir),
+            Viz => s.viz = !s.viz,
+            SongPop => s.song_pop = !s.song_pop,
+            Notifs => s.notifs = !s.notifs,
+            BtPops => s.bt_pops = !s.bt_pops,
+            NetPops => s.net_pops = !s.net_pops,
+            DlPops => s.dl_pops = !s.dl_pops,
+            KbPops => s.kb_pops = !s.kb_pops,
+            DevPops => s.dev_pops = !s.dev_pops,
+            CallPop => s.call_pop = !s.call_pop,
+            Calls => s.calls = !s.calls,
+            Share => s.share = !s.share,
+            Cam => s.cam = !s.cam,
+            MicItem => s.mic_item = !s.mic_item,
+            DcGame => s.dc_game = !s.dc_game,
+            DcSong => s.dc_song = !s.dc_song,
+            DcClaude => s.dc_claude = !s.dc_claude,
+            DcTimer => s.dc_timer = !s.dc_timer,
+            DcIdle => s.dc_idle = !s.dc_idle,
+            OpenLog => {
+                let _ = std::process::Command::new("notepad.exe").arg(temp_dir().join("canopywin.log")).spawn();
+            }
+            _ => {}
+        }
+        settings::save(&self.d.s);
+        self.sync_stealth();
+        self.discord();
+        self.dirty_all();
+        if let Some(sw) = &mut self.settings_win {
+            sw.dirty = true;
+        }
+        self.pump();
+        false
+    }
+
     fn sync_stealth(&self) {
-        crate::src_flick::set_on(self.d.s.stealth && !(self.d.s.hide_fs && self.d.fullscreen), self.d.s.flick, self.d.s.knock);
+        crate::src_flick::set_on(self.d.s.stealth && !(self.d.s.hide_fs && self.d.fullscreen), self.d.s.flick, self.d.s.knock, self.d.s.flick_sens);
     }
     pub fn tick(&mut self) {
         self.checkin();
         self.sync_stealth();
-        crate::src_viz::set_active(self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
+        crate::src_viz::set_active(self.d.s.viz && self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
         self.discord();
         let playing = self.d.media.playing;
         let live = self.d.mic.is_some() || self.d.screen.is_some() || self.d.timer.is_some() || self.d.sw.active || self.d.dl.is_some() || self.d.claude_active();
@@ -1163,6 +1351,8 @@ impl App {
                 let w = wide(label);
                 let _ = AppendMenuW(m, MF_POPUP, s.0 as usize, PCWSTR(w.as_ptr()));
             };
+            add(m, M_SETTINGS, "Settings\u{2026}", false);
+            sep(m);
             add(m, M_WIDGET, &format!("{}\tCtrl+Alt+E", t("widget")), self.widget.is_some());
             // timer
             let tm = CreatePopupMenu().unwrap_or_default();
@@ -1214,6 +1404,7 @@ impl App {
     pub fn menu_cmd(&mut self, id: u32) -> bool {
         match id {
             M_WIDGET => self.toggle_widget(),
+            M_SETTINGS => self.open_settings(),
             M_LOGIN => settings::set_autostart(!settings::autostart_enabled()),
             M_HIDEOSD => {
                 self.d.s.hide_osd = !self.d.s.hide_osd;
@@ -1280,6 +1471,9 @@ impl App {
         }
         settings::save(&self.d.s);
         self.dirty_all();
+        if let Some(sw) = &mut self.settings_win {
+            sw.dirty = true;
+        }
         self.pump();
         false
     }

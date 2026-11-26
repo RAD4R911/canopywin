@@ -17,10 +17,32 @@ pub struct Settings {
     pub stealth: bool,
     pub flick: bool,
     pub knock: bool,
+    pub idle_secs: u32,
+    pub peek_secs: u32,
+    pub flick_sens: u32,
+    pub viz: bool,
+    pub song_pop: bool,
+    pub notifs: bool,
+    pub bt_pops: bool,
+    pub net_pops: bool,
+    pub dl_pops: bool,
+    pub kb_pops: bool,
+    pub dev_pops: bool,
+    pub call_pop: bool,
+    pub calls: bool,
+    pub share: bool,
+    pub cam: bool,
+    pub mic_item: bool,
+    pub dc_game: bool,
+    pub dc_song: bool,
+    pub dc_claude: bool,
+    pub dc_timer: bool,
+    pub dc_idle: bool,
+    pub checkin_mins: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: "auto".into(), hide_osd: true, hide_fs: true, clip_alert: true, pin_open: false, wheel_volume: true, widget_open: false, widget_pos: None, migrated: false, checkins: true, discord: true, stealth: false, flick: true, knock: true }
+        Settings { lang: "auto".into(), hide_osd: true, hide_fs: true, clip_alert: true, pin_open: false, wheel_volume: true, widget_open: false, widget_pos: None, migrated: false, checkins: true, discord: true, stealth: false, flick: true, knock: true, idle_secs: 10, peek_secs: 10, flick_sens: 1, viz: true, song_pop: true, notifs: true, bt_pops: true, net_pops: true, dl_pops: true, kb_pops: true, dev_pops: true, call_pop: true, calls: true, share: true, cam: true, mic_item: true, dc_game: true, dc_song: true, dc_claude: true, dc_timer: true, dc_idle: true, checkin_mins: 20 }
     }
 }
 fn file() -> std::path::PathBuf {
