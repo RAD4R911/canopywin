@@ -25,6 +25,7 @@ mod src_priv;
 mod src_sys;
 mod src_viz;
 mod src_flick;
+mod src_dsh;
 mod settings_ui;
 mod util;
 mod widget;
@@ -732,6 +733,7 @@ fn main() {
         src_game::start();
         src_viz::start();
         src_flick::start();
+        src_dsh::start();
         util::spawn("probe", || post(Ev::Hw(src_sys::probe())));
 
         SetTimer(main, ID_TICK, 1000, None);

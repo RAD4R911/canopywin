@@ -19,6 +19,7 @@ pub struct Presence {
     pub state: String,
     pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
     pub badge: Option<String>, // Claude Code badge on the corner of the icon, with this hover text
+    pub badge_img: String,     // asset key of that badge
     pub elapsed: bool,         // show the "00:42 elapsed" timer
 }
 
@@ -89,7 +90,7 @@ fn activity(p: &Presence, start: u64) -> Value {
         a["state"] = json!(p.state);
     }
     if let Some(b) = &p.badge {
-        a["assets"]["small_image"] = json!("claude_code");
+        a["assets"]["small_image"] = json!(p.badge_img);
         a["assets"]["small_text"] = json!(b);
     }
     a

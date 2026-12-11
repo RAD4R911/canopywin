@@ -1075,6 +1075,27 @@ impl App {
             let l = l.trim_start_matches("✳ ").to_string();
             if n > 1 { format!("{l} · {n} sessions open") } else { l }
         });
+        let dsh = crate::src_dsh::current().filter(|_| d.s.dc_dsh).map(|x| {
+            let m = if x.model.is_empty() { String::new() } else { format!(" · {}", x.model) };
+            if x.busy {
+                (format!("🐋 DeepSeek Harness is working{m}"), format!("🐋 DeepSeek working{m}"))
+            } else {
+                (format!("🐋 Coding with DeepSeek Harness{m}"), format!("🐋 DeepSeek{m}"))
+            }
+        });
+        let (badge, badge_img) = match (badge, &dsh) {
+            (Some(b), _) => (Some(b), "claude_code"),
+            (None, Some((l, _))) => (Some(l.trim_start_matches("🐋 ").to_string()), "deepseek"),
+            _ => (None, ""),
+        };
+        // Claude and DeepSeek both open: one line for the two
+        let claude = match (claude, dsh) {
+            (Some(c), Some(x)) => {
+                let both = format!("{} · {}", c.1, x.1);
+                Some((both.clone(), both))
+            }
+            (c, x) => c.or(x),
+        };
         let song = if d.media.active && d.media.playing && !d.media.title.is_empty() {
             let t: String = d.media.title.chars().take(60).collect();
             Some(if d.media.artist.is_empty() { format!("🎵 {t}") } else { format!("🎵 {t} · {}", d.media.artist.chars().take(40).collect::<String>()) })
@@ -1111,6 +1132,7 @@ impl App {
         let p = crate::discord::Presence {
             on: d.s.discord && (d.s.dc_idle || !idle),
             elapsed: d.s.dc_timer,
+            badge_img: badge_img.into(),
             details: lines[0].clone(),
             state: lines.get(1).cloned().unwrap_or_default(),
             start: game.map(|g| g.since),
@@ -1278,6 +1300,7 @@ impl App {
             DcGame => s.dc_game = !s.dc_game,
             DcSong => s.dc_song = !s.dc_song,
             DcClaude => s.dc_claude = !s.dc_claude,
+            DcDsh => s.dc_dsh = !s.dc_dsh,
             DcTimer => s.dc_timer = !s.dc_timer,
             DcIdle => s.dc_idle = !s.dc_idle,
             OpenLog => {
@@ -1370,31 +1393,6 @@ impl App {
                 add(sm, M_SWRESET, &t("swReset"), false);
             }
             sub(m, sm, &t("stopwatch"));
-            sep(m);
-            add(m, M_PIN, &t("pinOpen"), d.s.pin_open);
-            let hm = CreatePopupMenu().unwrap_or_default();
-            add(hm, M_STEALTH, "Stay hidden", d.s.stealth);
-            sep(hm);
-            add(hm, M_FLICK, "Show with a fast flick to the top", d.s.flick);
-            add(hm, M_KNOCK, "Show with a knock-knock on the top edge", d.s.knock);
-            sub(m, hm, "Stay hidden");
-            add(m, M_HIDEFS, &t("hideFs"), d.s.hide_fs);
-            add(m, M_HIDEOSD, &t("hideOsd"), d.s.hide_osd);
-            add(m, M_CLIP, &t("clipAlert"), d.s.clip_alert);
-            add(m, M_WHEEL, "Scroll on the island to change volume", d.s.wheel_volume);
-            add(m, M_CHECKIN, "Hello messages from Claude", d.s.checkins);
-            add(m, M_DISCORD, "Show CanopyWin on Discord", d.s.discord);
-            add(m, M_LOGIN, &t("login"), settings::autostart_enabled());
-            let lm = CreatePopupMenu().unwrap_or_default();
-            add(lm, M_LANGAUTO, &t("auto"), d.s.lang == "auto");
-            sep(lm);
-            for (i, c) in crate::i18n::langs().iter().enumerate() {
-                add(lm, M_LANG0 + i as u32, &crate::i18n::name(c), d.s.lang == *c);
-            }
-            sub(m, lm, &t("language"));
-            sep(m);
-            add(m, M_REDETECT, &t("redetect"), false);
-            add(m, M_DIAG, &t("diag"), false);
             sep(m);
             add(m, M_QUIT, &t("quit"), false);
             m
