@@ -1074,7 +1074,25 @@ impl App {
             // "Nemotron 3 Ultra (NVIDIA)" -> "Nemotron 3 Ultra": the card has little room
             let m = x.model.split(" (").next().unwrap_or("").trim().to_string();
             let m = if m.is_empty() { String::new() } else { format!(" · {m}") };
-            if x.busy { format!("DeepSeek working{m}") } else { format!("DeepSeek{m}") }
+            use crate::src_dsh::State;
+            let what = match &x.state {
+                State::Idle => "idle".to_string(),
+                State::Thinking => "thinking".to_string(),
+                State::Tool(t) => format!("running {t}"),
+                State::Approval => "needs approval".to_string(),
+                State::Compacting => "compacting".to_string(),
+                State::Retrying => "retrying".to_string(),
+            };
+            let line = format!("DeepSeek {what}{m}");
+            // the badge's hover text has room for everything
+            let mut full = format!("DeepSeek Harness · {what}");
+            if !x.model.is_empty() {
+                full += &format!(" · {}", x.model);
+            }
+            if !x.title.is_empty() {
+                full += &format!(" · {}", x.title.chars().take(50).collect::<String>());
+            }
+            (line, full)
         });
         let badge = claude.as_ref().map(|(l, _)| {
             let n = d.claude.len();
@@ -1082,7 +1100,7 @@ impl App {
         });
         let (badge, badge_img) = match (badge, &dsh) {
             (Some(b), _) => (Some(b), "claude_code"),
-            (None, Some(x)) => (Some(x.clone()), "deepseek"),
+            (None, Some((_, full))) => (Some(full.clone()), "deepseek"),
             _ => (None, ""),
         };
         let song = if d.media.active && d.media.playing && !d.media.title.is_empty() && d.s.dc_song {
@@ -1105,7 +1123,7 @@ impl App {
             }
             (None, c) => lines.extend(c.as_ref().map(|c| c.0.clone())),
         }
-        lines.extend(dsh);
+        lines.extend(dsh.map(|x| x.0));
         lines.extend(song);
         if lines.len() < 2 && d.timer.is_some() {
             lines.push("Timer running".into());

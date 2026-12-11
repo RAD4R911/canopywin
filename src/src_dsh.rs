@@ -7,9 +7,50 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 #[derive(Clone, PartialEq, Debug)]
+pub enum State {
+    Idle,
+    Thinking,
+    Tool(String), // running this tool
+    Approval,     // waiting for you to allow something
+    Compacting,
+    Retrying,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub struct Dsh {
-    pub busy: bool,
+    pub state: State,
     pub model: String, // display name, "" if unknown
+    pub title: String, // the session's title, "" if it has none yet
+}
+
+/// what the agent is doing: the last meaningful record of the log decides
+fn state(log: &str) -> State {
+    for line in log.lines().rev() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let ty = v["type"].as_str().unwrap_or("");
+        return match ty {
+            "turn/end" => State::Idle,
+            "approval/asked" => State::Approval,
+            "tool/call" => State::Tool(v["data"]["name"].as_str().unwrap_or("a tool").to_string()),
+            "compaction/start" => State::Compacting,
+            "llm/retry-started" | "llm/retry" => State::Retrying,
+            "turn/start" | "user/message" | "step/start" | "step/end" | "assistant/attempt" | "assistant/message" | "tool/result"
+            | "approval/decided" | "compaction/end" => State::Thinking,
+            _ => continue, // jobs, headers, todos... say nothing about the state
+        };
+    }
+    State::Idle
+}
+
+/// the newest real title (dsh's fallback title is just the start of the prompt)
+fn title(log: &str) -> String {
+    log.lines()
+        .rev()
+        .filter(|l| l.contains("\"session/title\""))
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["data"]["source"]["kind"].as_str() != Some("fallback"))
+        .and_then(|v| v["data"]["title"].as_str().map(|s| s.trim().to_string()))
+        .unwrap_or_default()
 }
 
 static CUR: Mutex<Option<Dsh>> = Mutex::new(None);
@@ -101,7 +142,7 @@ fn app_running() -> bool {
 pub fn start() {
     spawn("dsh", || {
         let mut seen: Option<(PathBuf, SystemTime)> = None;
-        let mut model = String::new();
+        let mut info = (State::Idle, String::new(), String::new());
         loop {
             let dir = home();
             let next = newest_session(&dir.join("sessions")).and_then(|(f, t)| {
@@ -113,10 +154,12 @@ pub fn start() {
                 if seen.as_ref() != Some(&(f.clone(), t)) {
                     let log = std::fs::read(&f).map(|b| decode(&b)).unwrap_or_default();
                     let cfg = std::fs::read_to_string(dir.join("profiles/desktop/cordis.patch.yml")).unwrap_or_default();
-                    model = last_model(&log).map(|m| pretty(&m, &cfg)).unwrap_or_default();
+                    info = (state(&log), last_model(&log).map(|m| pretty(&m, &cfg)).unwrap_or_default(), title(&log));
                     seen = Some((f, t));
                 }
-                Some(Dsh { busy: age < Duration::from_secs(10), model: model.clone() })
+                // a turn that went silent for 10 minutes was cut off (app closed mid-turn)
+                let st = if age > Duration::from_secs(600) { State::Idle } else { info.0.clone() };
+                Some(Dsh { state: st, model: info.1.clone(), title: info.2.clone() })
             });
             let mut cur = CUR.lock().unwrap();
             if *cur != next {
@@ -139,5 +182,11 @@ mod tests {
         assert_eq!(pretty("deepseek-flash", ""), "DeepSeek Flash");
         assert_eq!(pretty("openrouter/foo-bar:free", ""), "Foo Bar");
         assert_eq!(last_model(r#"{"model":"a"}{"model":"b"}"#).as_deref(), Some("b"));
+        let log = "{\"type\":\"turn/start\"}\n{\"type\":\"tool/call\",\"data\":{\"name\":\"pwsh\"}}\n{\"type\":\"job/registered\"}\n";
+        assert_eq!(state(log), State::Tool("pwsh".into()));
+        assert_eq!(state(&format!("{log}{{\"type\":\"approval/asked\"}}\n")), State::Approval);
+        assert_eq!(state(&format!("{log}{{\"type\":\"tool/result\"}}\n{{\"type\":\"turn/end\"}}")), State::Idle);
+        let t = "{\"type\":\"session/title\",\"data\":{\"title\":\"Fix the agent\",\"source\":{\"kind\":\"llm\"}}}\n{\"type\":\"session/title\",\"data\":{\"title\":\"<junk\",\"source\":{\"kind\":\"fallback\"}}}";
+        assert_eq!(title(t), "Fix the agent");
     }
 }
