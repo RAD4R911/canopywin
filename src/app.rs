@@ -1056,85 +1056,72 @@ impl App {
     /// what Discord shows under "Playing CanopyWin"
     fn discord(&self) {
         let d = &self.d;
-        // (long text, short text for sharing a line with the game)
+        // (long text, short text for sharing a line with the game). No emoji: Discord's card shows them as blanks.
         let busy = d.claude.iter().filter(|c| c.busy).count();
         let claude = if d.claude.iter().any(|c| c.waiting.is_some()) {
-            Some(("✳ Claude Code needs approval".to_string(), "✳ Claude needs approval".to_string()))
+            Some(("Claude Code needs approval".to_string(), "Claude needs approval".to_string()))
         } else if busy > 1 {
-            Some((format!("✳ {busy} Claude Code sessions working"), format!("✳ {busy} Claudes working")))
+            Some((format!("{busy} Claude Code sessions working"), format!("{busy} Claudes working")))
         } else if busy == 1 {
-            Some(("✳ Claude Code is working".to_string(), "✳ Claude working".to_string()))
+            Some(("Claude Code is working".to_string(), "Claude working".to_string()))
         } else if !d.claude.is_empty() {
-            Some(("✳ Coding with Claude Code".to_string(), "✳ Claude open".to_string()))
+            Some(("Coding with Claude Code".to_string(), "Claude open".to_string()))
         } else {
             None
         };
         let claude = claude.filter(|_| d.s.dc_claude);
+        let dsh = crate::src_dsh::current().filter(|_| d.s.dc_dsh).map(|x| {
+            // "Nemotron 3 Ultra (NVIDIA)" -> "Nemotron 3 Ultra": the card has little room
+            let m = x.model.split(" (").next().unwrap_or("").trim().to_string();
+            let m = if m.is_empty() { String::new() } else { format!(" · {m}") };
+            if x.busy { format!("DeepSeek working{m}") } else { format!("DeepSeek{m}") }
+        });
         let badge = claude.as_ref().map(|(l, _)| {
             let n = d.claude.len();
-            let l = l.trim_start_matches("✳ ").to_string();
-            if n > 1 { format!("{l} · {n} sessions open") } else { l }
-        });
-        let dsh = crate::src_dsh::current().filter(|_| d.s.dc_dsh).map(|x| {
-            let m = if x.model.is_empty() { String::new() } else { format!(" · {}", x.model) };
-            if x.busy {
-                (format!("🐋 DeepSeek Harness is working{m}"), format!("🐋 DeepSeek working{m}"))
-            } else {
-                (format!("🐋 Coding with DeepSeek Harness{m}"), format!("🐋 DeepSeek{m}"))
-            }
+            if n > 1 { format!("{l} · {n} sessions open") } else { l.clone() }
         });
         let (badge, badge_img) = match (badge, &dsh) {
             (Some(b), _) => (Some(b), "claude_code"),
-            (None, Some((l, _))) => (Some(l.trim_start_matches("🐋 ").to_string()), "deepseek"),
+            (None, Some(x)) => (Some(x.clone()), "deepseek"),
             _ => (None, ""),
         };
-        // Claude and DeepSeek both open: one line for the two
-        let claude = match (claude, dsh) {
-            (Some(c), Some(x)) => {
-                let both = format!("{} · {}", c.1, x.1);
-                Some((both.clone(), both))
-            }
-            (c, x) => c.or(x),
-        };
-        let song = if d.media.active && d.media.playing && !d.media.title.is_empty() {
+        let song = if d.media.active && d.media.playing && !d.media.title.is_empty() && d.s.dc_song {
             let t: String = d.media.title.chars().take(60).collect();
-            Some(if d.media.artist.is_empty() { format!("🎵 {t}") } else { format!("🎵 {t} · {}", d.media.artist.chars().take(40).collect::<String>()) })
+            Some(if d.media.artist.is_empty() { t } else { format!("{t} · {}", d.media.artist.chars().take(40).collect::<String>()) })
         } else {
             None
         };
-        let song = song.filter(|_| d.s.dc_song);
         let game = crate::src_game::current().filter(|_| d.s.dc_game);
-        // Discord gives two lines (+ a badge). Game, Claude and song all fit:
-        //   game + Claude + song -> "🎮 Game · ✳ Claude working" / "🎵 song"
-        //   any two              -> one per line
-        let mut lines: Vec<String> = vec![];
         let gname = game.as_ref().map(|g| g.name.chars().take(40).collect::<String>());
-        match (&gname, &claude, &song) {
-            (Some(g), Some((_, short)), Some(_)) => lines.push(format!("🎮 {g} · {short}")),
-            (Some(g), _, _) => lines.push(format!("🎮 Playing {g}")),
-            _ => {}
-        }
-        if let Some((long, _)) = &claude {
-            if !(gname.is_some() && song.is_some()) {
-                lines.push(long.clone());
+        // Discord shows two lines: game, Claude, DeepSeek, song in that order, one per line.
+        // With 3+ things the game shares its line with Claude; what's left goes to the logo's hover text.
+        let count = [gname.is_some(), claude.is_some(), dsh.is_some(), song.is_some()].iter().filter(|x| **x).count();
+        let mut lines: Vec<String> = vec![];
+        match (&gname, &claude) {
+            (Some(g), Some((_, short))) if count > 2 => lines.push(format!("Playing {g} · {short}")),
+            (Some(g), c) => {
+                lines.push(format!("Playing {g}"));
+                lines.extend(c.as_ref().map(|c| c.0.clone()));
             }
+            (None, c) => lines.extend(c.as_ref().map(|c| c.0.clone())),
         }
-        if let Some(s) = song {
-            lines.push(s);
-        }
+        lines.extend(dsh);
+        lines.extend(song);
         if lines.len() < 2 && d.timer.is_some() {
-            lines.push("⏱ Timer running".into());
+            lines.push("Timer running".into());
         }
         let idle = lines.is_empty();
         if idle {
             lines.push("Dynamic Island for Windows".into());
         }
+        let hover = lines.get(2..).map(|r| r.join(" · ")).unwrap_or_default();
         let p = crate::discord::Presence {
             on: d.s.discord && (d.s.dc_idle || !idle),
             elapsed: d.s.dc_timer,
             badge_img: badge_img.into(),
             details: lines[0].clone(),
             state: lines.get(1).cloned().unwrap_or_default(),
+            hover,
             start: game.map(|g| g.since),
             badge,
         };

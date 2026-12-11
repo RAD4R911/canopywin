@@ -20,7 +20,8 @@ pub struct Presence {
     pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
     pub badge: Option<String>, // Claude Code badge on the corner of the icon, with this hover text
     pub badge_img: String,     // asset key of that badge
-    pub elapsed: bool,         // show the "00:42 elapsed" timer
+    pub elapsed: bool,
+    pub hover: String,         // what did not fit on the two lines, shown when hovering the logo         // show the "00:42 elapsed" timer
 }
 
 static WANT: Mutex<Option<Presence>> = Mutex::new(None);
@@ -81,7 +82,7 @@ fn connect() -> Option<File> {
 fn activity(p: &Presence, start: u64) -> Value {
     let mut a = json!({
         "details": p.details,
-        "assets": { "large_image": "canopywin", "large_text": "CanopyWin · Dynamic Island for Windows" },
+        "assets": { "large_image": "canopywin", "large_text": if p.hover.chars().count() >= 2 { p.hover.chars().take(128).collect::<String>() } else { "CanopyWin · Dynamic Island for Windows".to_string() } },
     });
     if p.elapsed {
         a["timestamps"] = json!({ "start": p.start.unwrap_or(start) });
