@@ -1069,7 +1069,7 @@ impl App {
         } else {
             None
         };
-        let claude = claude.filter(|_| d.s.dc_claude);
+        let claude = claude.filter(|_| d.s.dc_claude).map(|(l, sh)| (if d.s.dc_stats { crate::cstats::rotate(&l) } else { l }, sh));
         let dsh = crate::src_dsh::current().filter(|_| d.s.dc_dsh).map(|x| {
             // "Nemotron 3 Ultra (NVIDIA)" -> "Nemotron 3 Ultra": the card has little room
             let m = x.model.split(" (").next().unwrap_or("").trim().to_string();
@@ -1098,8 +1098,14 @@ impl App {
             let n = d.claude.len();
             if n > 1 { format!("{l} · {n} sessions open") } else { l.clone() }
         });
+        // Clawd GIFs from totallyrad1's public claude-rpc-assets repo (Discord fetches the URL server-side)
+        let art = |f: &str| format!("https://raw.githubusercontent.com/totallyrad1/claude-rpc-assets/HEAD/clawd-{f}.gif");
+        let claude_art = if d.claude.iter().any(|c| c.waiting.is_some()) { art("notification") }
+            else if busy > 1 { art("working-building") }
+            else if busy == 1 { art("working-typing") }
+            else { art("sleeping") };
         let (badge, badge_img) = match (badge, &dsh) {
-            (Some(b), _) => (Some(b), "claude_code"),
+            (Some(b), _) => (Some(b), if d.s.dc_clawd { "canopywin" } else { "claude_code" }),
             (None, Some((_, full))) => (Some(full.clone()), "deepseek"),
             _ => (None, ""),
         };
@@ -1133,7 +1139,9 @@ impl App {
             lines.push("Dynamic Island for Windows".into());
         }
         let hover = lines.get(2..).map(|r| r.join(" · ")).unwrap_or_default();
+        let big_img = if badge_img == "canopywin" { claude_art.clone() } else { String::new() };
         let p = crate::discord::Presence {
+            big_img,
             on: d.s.discord && (d.s.dc_idle || !idle),
             elapsed: d.s.dc_timer,
             badge_img: badge_img.into(),
@@ -1306,6 +1314,8 @@ impl App {
             DcSong => s.dc_song = !s.dc_song,
             DcClaude => s.dc_claude = !s.dc_claude,
             DcDsh => s.dc_dsh = !s.dc_dsh,
+            DcClawd => s.dc_clawd = !s.dc_clawd,
+            DcStats => s.dc_stats = !s.dc_stats,
             DcTimer => s.dc_timer = !s.dc_timer,
             DcIdle => s.dc_idle = !s.dc_idle,
             OpenLog => {

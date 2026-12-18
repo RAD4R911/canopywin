@@ -5,6 +5,7 @@
 mod anim;
 mod app;
 mod data;
+mod cstats;
 mod discord;
 mod gfx;
 mod i18n;
@@ -730,6 +731,7 @@ fn main() {
         src_claude::start();
         src_claude::start_chat();
         discord::start();
+        cstats::start();
         src_game::start();
         src_viz::start();
         src_flick::start();

@@ -19,7 +19,7 @@ pub enum Opt {
     Idle, Stealth, Flick, Knock, FlickSens, Peek, Viz, SongPop,
     Notifs, BtPops, NetPops, DlPops, KbPops, DevPops, CallPop,
     Calls, Share, Cam, MicItem,
-    Discord, DcGame, DcSong, DcClaude, DcDsh, DcTimer, DcIdle,
+    Discord, DcGame, DcSong, DcClaude, DcClawd, DcStats, DcDsh, DcTimer, DcIdle,
     Checkins, CheckinMins,
     Version, OpenLog, Report, Redetect, Quit,
 }
@@ -110,6 +110,8 @@ pub fn rows(page: usize, v: &View) -> Vec<Row> {
             Row { enabled: s.discord, ..row(DcGame, "The game you're playing", "\"Playing War Thunder\"", Toggle(s.dc_game)) },
             Row { enabled: s.discord, ..row(DcSong, "The song you're listening to", "Title and artist", Toggle(s.dc_song)) },
             Row { enabled: s.discord, ..row(DcClaude, "Claude Code status", "Working / needs approval, with the Claude badge", Toggle(s.dc_claude)) },
+            Row { enabled: s.discord && s.dc_claude, ..row(DcClawd, "Big Clawd art", "Show the Clawd animation as the big card image", Toggle(s.dc_clawd)) },
+            Row { enabled: s.discord && s.dc_claude, ..row(DcStats, "Claude usage stats", "Cycle tokens this week / all time / today and the model mix", Toggle(s.dc_stats)) },
             Row { enabled: s.discord, ..row(DcDsh, "DeepSeek Harness status", "Working / open, the model, with the DeepSeek badge", Toggle(s.dc_dsh)) },
             Row { enabled: s.discord, ..row(DcTimer, "Elapsed time", "\"00:42 elapsed\" on the card", Toggle(s.dc_timer)) },
             Row { enabled: s.discord, ..row(DcIdle, "Show when nothing's going on", "Otherwise the card disappears until something happens", Toggle(s.dc_idle)) },

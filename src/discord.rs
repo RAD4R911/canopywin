@@ -11,6 +11,8 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CLIENT_ID: &str = "1573464682612662453";
+/// the standalone ClawdRPC.exe can swap in its own Discord application (its name is the card's title)
+pub static CLIENT_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Clone, PartialEq, Default)]
 pub struct Presence {
@@ -20,6 +22,7 @@ pub struct Presence {
     pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
     pub badge: Option<String>, // Claude Code badge on the corner of the icon, with this hover text
     pub badge_img: String,     // asset key of that badge
+    pub big_img: String,       // large image (key or https URL); empty = the CanopyWin logo
     pub elapsed: bool,
     pub hover: String,         // what did not fit on the two lines, shown when hovering the logo         // show the "00:42 elapsed" timer
 }
@@ -63,7 +66,7 @@ fn connect() -> Option<File> {
     for i in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{i}");
         if let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
-            if frame(&mut f, 0, &json!({ "v": 1, "client_id": CLIENT_ID })).is_err() {
+            if frame(&mut f, 0, &json!({ "v": 1, "client_id": CLIENT_OVERRIDE.lock().unwrap().clone().unwrap_or_else(|| CLIENT_ID.to_string()) })).is_err() {
                 continue;
             }
             match read_frame(&mut f) {
@@ -82,7 +85,7 @@ fn connect() -> Option<File> {
 fn activity(p: &Presence, start: u64) -> Value {
     let mut a = json!({
         "details": p.details,
-        "assets": { "large_image": "canopywin", "large_text": if p.hover.chars().count() >= 2 { p.hover.chars().take(128).collect::<String>() } else { "CanopyWin · Dynamic Island for Windows".to_string() } },
+        "assets": { "large_image": if p.big_img.is_empty() { "canopywin" } else { p.big_img.as_str() }, "large_text": if p.hover.chars().count() >= 2 { p.hover.chars().take(128).collect::<String>() } else { "CanopyWin · Dynamic Island for Windows".to_string() } },
     });
     if p.elapsed {
         a["timestamps"] = json!({ "start": p.start.unwrap_or(start) });
