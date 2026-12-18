@@ -1150,7 +1150,7 @@ impl App {
         let p = crate::discord::Presence {
             big_img,
             name: String::new(),
-            on: d.s.discord && (d.s.dc_idle || !idle),
+            on: d.s.discord && (d.s.dc_idle || !idle) && !clawd_rpc_running(),
             elapsed: d.s.dc_timer,
             badge_img: badge_img.into(),
             details: page_details.unwrap_or_else(|| lines[0].clone()),
@@ -1630,6 +1630,19 @@ fn open_media_app(id: &str) {
                 let _ = ShowWindow(h, SW_RESTORE);
             }
             let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+/// Standalone ClawdRPC.exe uses the same Discord app, so while it runs it owns the card and CanopyWin stays quiet.
+fn clawd_rpc_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = crate::util::wide("Local\\ClawdRPC");
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::PCWSTR(name.as_ptr())) {
+            Ok(h) => { let _ = CloseHandle(h); true }
+            Err(_) => false,
         }
     }
 }
