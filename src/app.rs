@@ -1141,6 +1141,7 @@ impl App {
         let hover = lines.get(2..).map(|r| r.join(" · ")).unwrap_or_default();
         let big_img = if badge_img == "canopywin" { claude_art.clone() } else { String::new() };
         // Claude stats pages (same two-line layout as ClawdRPC): every 15 s the card shows the model mix, then the totals
+        let big_img_on = big_img.is_empty();
         let pages = if claude.is_some() && d.s.dc_stats && !big_img.is_empty() { crate::cstats::pages() } else { vec![] };
         let phase = (crate::util::now_ms() / 15_000) as usize % (pages.len() + 1);
         let (page_details, page_state) = match phase.checked_sub(1).and_then(|i| pages.get(i)) {
@@ -1149,7 +1150,8 @@ impl App {
         };
         let p = crate::discord::Presence {
             big_img,
-            name: String::new(),
+            name: if d.s.dc_title && !big_img_on { "Claude Code".into() } else { String::new() },
+            client: if d.s.dc_title && !big_img_on { std::fs::read_to_string(crate::util::data_dir().join("claude_client_id.txt")).unwrap_or_default().trim().to_string() } else { String::new() },
             on: d.s.discord && (d.s.dc_idle || !idle) && !clawd_rpc_running(),
             elapsed: d.s.dc_timer,
             badge_img: badge_img.into(),
@@ -1324,6 +1326,7 @@ impl App {
             DcDsh => s.dc_dsh = !s.dc_dsh,
             DcClawd => s.dc_clawd = !s.dc_clawd,
             DcStats => s.dc_stats = !s.dc_stats,
+            DcTitle => s.dc_title = !s.dc_title,
             DcTimer => s.dc_timer = !s.dc_timer,
             DcIdle => s.dc_idle = !s.dc_idle,
             OpenLog => {

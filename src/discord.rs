@@ -22,6 +22,7 @@ pub struct Presence {
     pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
     pub badge: Option<String>, // Claude Code badge on the corner of the icon, with this hover text
     pub badge_img: String,     // asset key of that badge
+    pub client: String,        // Discord application ID to present as (its name is the card title); empty = default
     pub name: String,          // asks Discord to title the card with this instead of the app name (ignored if unsupported)
     pub big_img: String,       // large image (key or https URL); empty = the CanopyWin logo
     pub elapsed: bool,
@@ -63,11 +64,11 @@ fn read_frame(f: &mut File) -> std::io::Result<(u32, Value)> {
     Ok((op, serde_json::from_slice(&b).unwrap_or(Value::Null)))
 }
 
-fn connect() -> Option<File> {
+fn connect(client: &str) -> Option<File> {
     for i in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{i}");
         if let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
-            if frame(&mut f, 0, &json!({ "v": 1, "client_id": CLIENT_OVERRIDE.lock().unwrap().clone().unwrap_or_else(|| CLIENT_ID.to_string()) })).is_err() {
+            if frame(&mut f, 0, &json!({ "v": 1, "client_id": if !client.is_empty() { client.to_string() } else { CLIENT_OVERRIDE.lock().unwrap().clone().unwrap_or_else(|| CLIENT_ID.to_string()) } })).is_err() {
                 continue;
             }
             match read_frame(&mut f) {
@@ -132,7 +133,7 @@ pub fn start() {
                 }
                 w.clone().unwrap()
             };
-            let Some(mut f) = connect() else {
+            let Some(mut f) = connect(&want.client) else {
                 std::thread::sleep(Duration::from_secs(30)); // Discord isn't running
                 continue;
             };
@@ -146,6 +147,9 @@ pub fn start() {
                     let (w, _) = WAKE.wait_timeout_while(w, Duration::from_secs(60), |w| w.as_ref() == Some(&shown)).unwrap();
                     w.clone().unwrap_or_default()
                 };
+                if next.client != shown.client {
+                    break; // another application ID: reconnect as that app
+                }
                 if send(&mut f, &next, start, &mut n).is_err() {
                     break; // reconnect
                 }
