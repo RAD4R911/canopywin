@@ -1142,6 +1142,7 @@ impl App {
         let big_img = if badge_img == "canopywin" { claude_art.clone() } else { String::new() };
         let p = crate::discord::Presence {
             big_img,
+            name: String::new(),
             on: d.s.discord && (d.s.dc_idle || !idle),
             elapsed: d.s.dc_timer,
             badge_img: badge_img.into(),

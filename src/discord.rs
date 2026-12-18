@@ -22,6 +22,7 @@ pub struct Presence {
     pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
     pub badge: Option<String>, // Claude Code badge on the corner of the icon, with this hover text
     pub badge_img: String,     // asset key of that badge
+    pub name: String,          // asks Discord to title the card with this instead of the app name (ignored if unsupported)
     pub big_img: String,       // large image (key or https URL); empty = the CanopyWin logo
     pub elapsed: bool,
     pub hover: String,         // what did not fit on the two lines, shown when hovering the logo         // show the "00:42 elapsed" timer
@@ -87,6 +88,9 @@ fn activity(p: &Presence, start: u64) -> Value {
         "details": p.details,
         "assets": { "large_image": if p.big_img.is_empty() { "canopywin" } else { p.big_img.as_str() }, "large_text": if p.hover.chars().count() >= 2 { p.hover.chars().take(128).collect::<String>() } else { "CanopyWin · Dynamic Island for Windows".to_string() } },
     });
+    if !p.name.is_empty() {
+        a["name"] = json!(p.name);
+    }
     if p.elapsed {
         a["timestamps"] = json!({ "start": p.start.unwrap_or(start) });
     }

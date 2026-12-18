@@ -76,13 +76,21 @@ fn main() {
         let (status, img) = if busy { ("Claude is working", art("working-typing")) } else { ("Idle", art("sleeping")) };
         let mut hover = String::from("Claude Code");
         if let Some(s) = cstats::get() {
-            hover = format!("Claude Code · {} tokens this week · {}", cstats::fmt(s.week), s.models.iter().take(3).map(|(f, p)| format!("{f} {p}%")).collect::<Vec<_>>().join(" · "));
+            hover = format!("Claude Code · {} tokens this week", cstats::fmt(s.week));
         }
-        let state = if n > 1 { format!("{} · {n} sessions", cstats::rotate(status)) } else { cstats::rotate(status) };
+        // 15 s pages: status + weekly tokens, model mix, totals (Discord rate-limits presence updates)
+        let pages = cstats::pages();
+        let phase = (util::now_ms() / 15_000) as usize % (pages.len() + 1);
+        let (details, state) = match phase.checked_sub(1).and_then(|i| pages.get(i)) {
+            Some((a, b)) => (a.clone(), b.clone()),
+            None => (status.to_string(), cstats::lines().into_iter().next().unwrap_or_default()),
+        };
+        let state = if n > 1 && phase == 0 { format!("{state} · {n} sessions") } else { state };
         discord::update(discord::Presence {
             on: n > 0,
-            details: status.to_string(),
-            state: if state == status { String::new() } else { state },
+            name: "Claude Code".into(),
+            details,
+            state,
             start: Some(started),
             elapsed: true,
             big_img: img,
