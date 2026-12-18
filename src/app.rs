@@ -1140,14 +1140,21 @@ impl App {
         }
         let hover = lines.get(2..).map(|r| r.join(" · ")).unwrap_or_default();
         let big_img = if badge_img == "canopywin" { claude_art.clone() } else { String::new() };
+        // Claude stats pages (same two-line layout as ClawdRPC): every 15 s the card shows the model mix, then the totals
+        let pages = if claude.is_some() && d.s.dc_stats && !big_img.is_empty() { crate::cstats::pages() } else { vec![] };
+        let phase = (crate::util::now_ms() / 15_000) as usize % (pages.len() + 1);
+        let (page_details, page_state) = match phase.checked_sub(1).and_then(|i| pages.get(i)) {
+            Some((x, y)) => (Some(x.clone()), Some(y.clone())),
+            None => (None, None),
+        };
         let p = crate::discord::Presence {
             big_img,
             name: String::new(),
             on: d.s.discord && (d.s.dc_idle || !idle),
             elapsed: d.s.dc_timer,
             badge_img: badge_img.into(),
-            details: lines[0].clone(),
-            state: lines.get(1).cloned().unwrap_or_default(),
+            details: page_details.unwrap_or_else(|| lines[0].clone()),
+            state: page_state.unwrap_or_else(|| lines.get(1).cloned().unwrap_or_default()),
             hover,
             start: game.map(|g| g.since),
             badge,
