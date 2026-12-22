@@ -95,4 +95,16 @@ strip = true
 
 [[bin]]
 name = "ClawdRPC"
-path = "src/clawd_rpc.rs"
+path = "src/rpc_main.rs"
+
+[[bin]]
+name = "CodexRPC"
+path = "src/rpc_main.rs"
+
+[[bin]]
+name = "ClaudeCodexRPC"
+path = "src/rpc_main.rs"
+
+[[bin]]
+name = "CodexClaudeRPC"
+path = "src/rpc_main.rs"

@@ -79,20 +79,6 @@ fn newest_session(dir: &Path) -> Option<(PathBuf, SystemTime)> {
     best
 }
 
-/// the file can hold several zstd frames back to back (one per save); a torn last frame is skipped
-fn decode(bytes: &[u8]) -> String {
-    use std::io::Read;
-    let mut rest = bytes;
-    let mut out = Vec::new();
-    while !rest.is_empty() {
-        let Ok(mut d) = ruzstd::decoding::StreamingDecoder::new(&mut rest) else { break };
-        if d.read_to_end(&mut out).is_err() {
-            break;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// the model of the last turn: the last "model":"..." in the log
 fn last_model(log: &str) -> Option<String> {
     let i = log.rfind("\"model\":\"")? + 9;

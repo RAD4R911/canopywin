@@ -19,7 +19,7 @@ pub enum Opt {
     Idle, Stealth, Flick, Knock, FlickSens, Peek, Viz, SongPop,
     Notifs, BtPops, NetPops, DlPops, KbPops, DevPops, CallPop,
     Calls, Share, Cam, MicItem,
-    Discord, DcGame, DcSong, DcClaude, DcClawd, DcStats, DcTitle, DcDsh, DcTimer, DcIdle,
+    Discord, DcGame, DcSong, DcAi, DcClawd, DcStats, DcTitle, DcDsh, DcTimer, DcIdle,
     Checkins, CheckinMins,
     Version, OpenLog, Report, Redetect, Quit,
 }
@@ -36,6 +36,17 @@ pub struct Row {
     pub sub: String,
     pub kind: Kind,
     pub enabled: bool,
+}
+/// the choices of "AI on the card", as (Claude, Codex, Codex first)
+pub const AI: [(bool, bool, bool); 5] = [(true, true, false), (true, true, true), (true, false, false), (false, true, false), (false, false, false)];
+fn ai_choice(s: &Settings) -> &'static str {
+    match (s.dc_claude, s.dc_codex) {
+        (true, true) if s.dc_codex_first => "Codex + Claude",
+        (true, true) => "Claude + Codex",
+        (true, false) => "Claude only",
+        (false, true) => "Codex only",
+        (false, false) => "Off",
+    }
 }
 fn row(opt: Opt, label: &str, sub: &str, kind: Kind) -> Row {
     Row { opt, label: label.into(), sub: sub.into(), kind, enabled: true }
@@ -68,6 +79,7 @@ pub fn rows(page: usize, v: &View) -> Vec<Row> {
     use Kind::*;
     use Opt::*;
     let s = v.s;
+    let ai = s.discord && (s.dc_claude || s.dc_codex);
     let secs = |n: u32| if n == 0 { "Never".to_string() } else { format!("{n} s") };
     match page {
         0 => vec![
@@ -109,10 +121,10 @@ pub fn rows(page: usize, v: &View) -> Vec<Row> {
             row(Discord, "Show CanopyWin on Discord", "Rich Presence on your Discord profile", Toggle(s.discord)),
             Row { enabled: s.discord, ..row(DcGame, "The game you're playing", "\"Playing War Thunder\"", Toggle(s.dc_game)) },
             Row { enabled: s.discord, ..row(DcSong, "The song you're listening to", "Title and artist", Toggle(s.dc_song)) },
-            Row { enabled: s.discord, ..row(DcClaude, "Claude Code status", "Working / needs approval, with the Claude badge", Toggle(s.dc_claude)) },
-            Row { enabled: s.discord && s.dc_claude, ..row(DcClawd, "Big Clawd art", "Show the Clawd animation as the big card image", Toggle(s.dc_clawd)) },
-            Row { enabled: s.discord && s.dc_claude, ..row(DcStats, "Claude usage stats", "Cycle tokens this week / all time / today and the model mix", Toggle(s.dc_stats)) },
-            Row { enabled: s.discord && s.dc_claude, ..row(DcTitle, "Title the card \"Claude Code\"", "Needs a Discord app named Claude Code: put its Application ID in %APPDATA%\\CanopyWin\\claude_client_id.txt", Toggle(s.dc_title)) },
+            Row { enabled: s.discord, ..row(DcAi, "AI on the card", "Status, art and stats of Claude Code, Codex / ChatGPT, or both", Choice(ai_choice(s).into())) },
+            Row { enabled: ai, ..row(DcClawd, "Big AI art", "Clawd or the OpenAI logo as the big picture, CanopyWin in the corner", Toggle(s.dc_clawd)) },
+            Row { enabled: ai, ..row(DcStats, "AI usage stats", "Take turns showing tokens, models, prompts and active time", Toggle(s.dc_stats)) },
+            Row { enabled: ai && s.dc_clawd, ..row(DcTitle, "Use the AI's name as title", "\"Claude Code\" or \"Codex\" instead of \"CanopyWin\"", Toggle(s.dc_title)) },
             Row { enabled: s.discord, ..row(DcDsh, "DeepSeek Harness status", "Working / open, the model, with the DeepSeek badge", Toggle(s.dc_dsh)) },
             Row { enabled: s.discord, ..row(DcTimer, "Elapsed time", "\"00:42 elapsed\" on the card", Toggle(s.dc_timer)) },
             Row { enabled: s.discord, ..row(DcIdle, "Show when nothing's going on", "Otherwise the card disappears until something happens", Toggle(s.dc_idle)) },

@@ -2,6 +2,7 @@
 // One small process, no browser engine, no PowerShell helpers, software rendering only when something changes.
 #![windows_subsystem = "windows"]
 
+mod aicard;
 mod anim;
 mod app;
 mod data;
@@ -26,6 +27,7 @@ mod src_priv;
 mod src_sys;
 mod src_viz;
 mod src_flick;
+mod src_codex;
 mod src_dsh;
 mod settings_ui;
 mod util;
@@ -732,6 +734,7 @@ fn main() {
         src_claude::start_chat();
         discord::start();
         cstats::start();
+        src_codex::start();
         src_game::start();
         src_viz::start();
         src_flick::start();

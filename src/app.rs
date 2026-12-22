@@ -1069,7 +1069,24 @@ impl App {
         } else {
             None
         };
-        let claude = claude.filter(|_| d.s.dc_claude).map(|(l, sh)| (if d.s.dc_stats { crate::cstats::rotate(&l) } else { l }, sh));
+        let claude = claude.filter(|_| d.s.dc_claude);
+        let codex = crate::src_codex::current().filter(|_| d.s.dc_codex).map(|c| crate::aicard::codex_status(&c));
+        use crate::aicard::{self, Mode};
+        // whichever is open (and allowed) is on the card; with both, they share a line
+        let mode = match (&claude, &codex) {
+            (Some(_), Some(_)) => Some(if d.s.dc_codex_first { Mode::CodexClaude } else { Mode::ClaudeCodex }),
+            (Some(_), None) => Some(Mode::Claude),
+            (None, Some(_)) => Some(Mode::Codex),
+            _ => None,
+        };
+        let claude_badge = claude.as_ref().map(|(l, _)| if d.claude.len() > 1 { format!("{l} · {} sessions open", d.claude.len()) } else { l.clone() });
+        let ai = match (claude, codex) {
+            (Some((_, a)), Some((_, b))) => {
+                let (x, y) = if d.s.dc_codex_first { (b, a) } else { (a, b) };
+                Some((format!("{x} · {y}"), format!("{x} · {y}")))
+            },
+            (a, b) => a.or(b),
+        };
         let dsh = crate::src_dsh::current().filter(|_| d.s.dc_dsh).map(|x| {
             // "Nemotron 3 Ultra (NVIDIA)" -> "Nemotron 3 Ultra": the card has little room
             let m = x.model.split(" (").next().unwrap_or("").trim().to_string();
@@ -1094,18 +1111,19 @@ impl App {
             }
             (line, full)
         });
-        let badge = claude.as_ref().map(|(l, _)| {
-            let n = d.claude.len();
-            if n > 1 { format!("{l} · {n} sessions open") } else { l.clone() }
-        });
-        // Clawd GIFs from totallyrad1's public claude-rpc-assets repo (Discord fetches the URL server-side)
-        let art = |f: &str| format!("https://raw.githubusercontent.com/totallyrad1/claude-rpc-assets/HEAD/clawd-{f}.gif");
-        let claude_art = if d.claude.iter().any(|c| c.waiting.is_some()) { art("notification") }
-            else if busy > 1 { art("working-building") }
-            else if busy == 1 { art("working-typing") }
-            else { art("sleeping") };
-        let (badge, badge_img) = match (badge, &dsh) {
-            (Some(b), _) => (Some(b), if d.s.dc_clawd { "canopywin" } else { "claude_code" }),
+        let (turn, stats) = mode.map(|m| aicard::page(m, d.s.dc_stats)).unwrap_or_default();
+        let codex_art = mode.is_some_and(|m| aicard::codex_art(m, turn));
+        let ai_art = if codex_art { aicard::OPENAI.to_string() }
+            else if d.claude.iter().any(|c| c.waiting.is_some()) { aicard::clawd("notification") }
+            else if busy > 1 { aicard::clawd("working-building") }
+            else if busy == 1 { aicard::clawd("working-typing") }
+            else { aicard::clawd("sleeping") };
+        let big = mode.is_some() && d.s.dc_clawd;
+        let (badge, badge_img) = match (&ai, &dsh) {
+            (Some(b), _) => {
+                let text = if mode == Some(Mode::Claude) { claude_badge.unwrap_or_default() } else { b.0.clone() };
+                (Some(text), if big { "canopywin" } else if codex_art { aicard::OPENAI } else { "claude_code" })
+            }
             (None, Some((_, full))) => (Some(full.clone()), "deepseek"),
             _ => (None, ""),
         };
@@ -1117,11 +1135,11 @@ impl App {
         };
         let game = crate::src_game::current().filter(|_| d.s.dc_game);
         let gname = game.as_ref().map(|g| g.name.chars().take(40).collect::<String>());
-        // Discord shows two lines: game, Claude, DeepSeek, song in that order, one per line.
-        // With 3+ things the game shares its line with Claude; what's left goes to the logo's hover text.
-        let count = [gname.is_some(), claude.is_some(), dsh.is_some(), song.is_some()].iter().filter(|x| **x).count();
+        // Discord shows two lines: game, Claude / Codex, DeepSeek, song in that order, one per line.
+        // With 3+ things the game shares its line with the AI; what's left goes to the logo's hover text.
+        let count = [gname.is_some(), ai.is_some(), dsh.is_some(), song.is_some()].iter().filter(|x| **x).count();
         let mut lines: Vec<String> = vec![];
-        match (&gname, &claude) {
+        match (&gname, &ai) {
             (Some(g), Some((_, short))) if count > 2 => lines.push(format!("Playing {g} · {short}")),
             (Some(g), c) => {
                 lines.push(format!("Playing {g}"));
@@ -1139,24 +1157,22 @@ impl App {
             lines.push("Dynamic Island for Windows".into());
         }
         let hover = lines.get(2..).map(|r| r.join(" · ")).unwrap_or_default();
-        let big_img = if badge_img == "canopywin" { claude_art.clone() } else { String::new() };
-        // Claude stats pages (same two-line layout as ClawdRPC): every 15 s the card shows the model mix, then the totals
-        let big_img_on = big_img.is_empty();
-        let pages = if claude.is_some() && d.s.dc_stats && !big_img.is_empty() { crate::cstats::pages() } else { vec![] };
-        let phase = (crate::util::now_ms() / 15_000) as usize % (pages.len() + 1);
-        let (page_details, page_state) = match phase.checked_sub(1).and_then(|i| pages.get(i)) {
-            Some((x, y)) => (Some(x.clone()), Some(y.clone())),
-            None => (None, None),
-        };
+        // an AI alone on the card has a free second line
+        if big && d.s.dc_stats && lines.len() == 1 && ai.is_some() {
+            lines.extend(mode.map(aicard::week_line).filter(|l| !l.is_empty()));
+        }
+        // stats pages take over both lines for their turn
+        if let (true, Some((a, b))) = (big, stats) {
+            lines = vec![a, b];
+        }
         let p = crate::discord::Presence {
-            big_img,
-            name: if d.s.dc_title && !big_img_on { "Claude Code".into() } else { String::new() },
-            client: if d.s.dc_title && !big_img_on { std::fs::read_to_string(crate::util::data_dir().join("claude_client_id.txt")).unwrap_or_default().trim().to_string() } else { String::new() },
+            big_img: if big { ai_art } else { String::new() },
+            name: mode.filter(|_| big && d.s.dc_title).map(|m| aicard::title(m).to_string()).unwrap_or_default(),
             on: d.s.discord && (d.s.dc_idle || !idle) && !clawd_rpc_running(),
             elapsed: d.s.dc_timer,
             badge_img: badge_img.into(),
-            details: page_details.unwrap_or_else(|| lines[0].clone()),
-            state: page_state.unwrap_or_else(|| lines.get(1).cloned().unwrap_or_default()),
+            details: lines[0].clone(),
+            state: lines.get(1).cloned().unwrap_or_default(),
             hover,
             start: game.map(|g| g.since),
             badge,
@@ -1266,7 +1282,7 @@ impl App {
         }
     }
     fn set_opt(&mut self, o: crate::settings_ui::Opt, dir: i32) -> bool {
-        use crate::settings_ui::{cycle, Opt::*, CHECKIN, IDLE, PEEK};
+        use crate::settings_ui::{cycle, Opt::*, AI, CHECKIN, IDLE, PEEK};
         let menu = match o {
             Login => Some(M_LOGIN),
             Pin => Some(M_PIN),
@@ -1322,7 +1338,11 @@ impl App {
             MicItem => s.mic_item = !s.mic_item,
             DcGame => s.dc_game = !s.dc_game,
             DcSong => s.dc_song = !s.dc_song,
-            DcClaude => s.dc_claude = !s.dc_claude,
+            DcAi => {
+                let i = AI.iter().position(|x| *x == (s.dc_claude, s.dc_codex, s.dc_codex_first)).unwrap_or(0) as i32;
+                let step = if dir == 0 { 1 } else { dir };
+                (s.dc_claude, s.dc_codex, s.dc_codex_first) = AI[(i + step).rem_euclid(AI.len() as i32) as usize];
+            }
             DcDsh => s.dc_dsh = !s.dc_dsh,
             DcClawd => s.dc_clawd = !s.dc_clawd,
             DcStats => s.dc_stats = !s.dc_stats,

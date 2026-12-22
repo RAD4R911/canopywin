@@ -1,4 +1,4 @@
-// Claude Code usage stats from ~/.claude/projects/**/*.jsonl: tokens this week / today / all time and model mix.
+// Claude Code (~/.claude/projects) and Codex (~/.codex/sessions) usage: tokens this week / today / all time, model mix.
 // Std + serde_json only, so the standalone ClawdRPC.exe can share it. Per-file results are cached on disk
 // (keyed by size+mtime) so only changed transcripts are re-read.
 use serde_json::{json, Value};
@@ -12,27 +12,37 @@ pub struct Stats {
     pub week: u64,
     pub today: u64,
     pub all: u64,
-    pub models: Vec<(String, u32)>,     // "Opus 5.5", % of the last 7 days' tokens
-    pub models_all: Vec<(String, u32)>, // same over all time
+    pub models: HashMap<String, u64>,     // "Opus 5.5" -> tokens, last 7 days
+    pub models_all: HashMap<String, u64>, // same over all time
     pub prompts_all: u64,
     pub prompts_week: u64,
     pub agents_all: u64,
     pub active_week: u64, // seconds
 }
 
-static CUR: Mutex<Option<Stats>> = Mutex::new(None);
-
-pub fn get() -> Option<Stats> {
-    CUR.lock().unwrap().clone()
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Src {
+    Claude,
+    Codex,
 }
 
-fn claude_dir() -> PathBuf {
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join(".claude")
+static CUR: Mutex<[Option<Stats>; 2]> = Mutex::new([None, None]);
+
+/// None until the first scan is done
+pub fn get(src: Src) -> Option<Stats> {
+    CUR.lock().unwrap()[src as usize].clone()
 }
-fn cache_path() -> PathBuf {
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
+}
+pub fn codex_dir() -> PathBuf {
+    std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex"))
+}
+fn cache_path(src: Src) -> PathBuf {
     let d = PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("CanopyWin");
     let _ = std::fs::create_dir_all(&d);
-    d.join("claude-stats-cache2.json")
+    d.join(if src == Src::Claude { "claude-stats-cache2.json" } else { "codex-stats-cache.json" })
 }
 
 /// "claude-opus-5-5" -> "Opus 5.5", "claude-3-5-sonnet-20241022" -> "Sonnet 3.5"
@@ -116,7 +126,12 @@ fn scan_file(p: &Path) -> BTreeMap<String, u64> {
     for (day, name, t) in best.into_values() {
         *out.entry(format!("{day}|{name}")).or_insert(0) += t;
     }
-    // active time: gaps under 5 minutes between consecutive events count as working time
+    active_time(stamps, &mut out);
+    out
+}
+
+/// active time: gaps under 5 minutes between consecutive events count as working time
+fn active_time(mut stamps: Vec<i64>, out: &mut BTreeMap<String, u64>) {
     stamps.sort_unstable();
     for w in stamps.windows(2) {
         let g = w[1] - w[0];
@@ -125,6 +140,63 @@ fn scan_file(p: &Path) -> BTreeMap<String, u64> {
             *out.entry(format!("t|{}", day_str(day))).or_insert(0) += g as u64;
         }
     }
+}
+
+/// "gpt-6.3-astra" -> "GPT-6.3 Astra", "codex-auto-review" -> "Codex Auto Review"
+fn gpt_name(m: &str) -> String {
+    let mut w = m.split('-').filter(|x| !x.is_empty());
+    let Some(first) = w.next() else { return "Unknown".into() };
+    let mut out = if first.eq_ignore_ascii_case("gpt") { format!("GPT-{}", w.next().map(cap).unwrap_or_default()) } else { cap(first) };
+    for x in w {
+        out += &format!(" {}", cap(x));
+    }
+    out
+}
+
+/// a Codex rollout, same keys as scan_file. Its token_count events carry a running total, so the differences are summed.
+// shortcut: a forked thread replays its parent's events and counts them twice; dedupe by thread id if forks get common
+fn scan_codex(data: &[u8]) -> BTreeMap<String, u64> {
+    let mut out: BTreeMap<String, u64> = BTreeMap::new();
+    let (mut stamps, mut model, mut prev, mut sub) = (vec![], "Unknown".to_string(), 0u64, false);
+    let mut prompts: (BTreeMap<String, u64>, BTreeMap<String, u64>) = Default::default();
+    for line in data.split(|b| *b == b'\n') {
+        let Some(ts) = ts_of(line) else { continue };
+        stamps.extend(epoch(ts));
+        let day = &ts[0..10];
+        if ![&b"\"token_count\""[..], b"\"turn_context\"", b"\"user_message\"", b"\"UserMessage\"", b"\"session_meta\""].iter().any(|p| has(line, p)) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
+        let pl = &v["payload"];
+        match (v["type"].as_str().unwrap_or(""), pl["type"].as_str().unwrap_or("")) {
+            ("session_meta", _) if !sub && !pl["source"]["subagent"].is_null() => {
+                sub = true;
+                *out.entry(format!("a|{day}")).or_insert(0) += 1;
+            }
+            ("turn_context", _) => {
+                if let Some(m) = pl["model"].as_str() {
+                    model = gpt_name(m);
+                }
+            }
+            // what a subagent is told comes from its parent, not from you
+            // (older versions log "user_message", newer ones a completed UserMessage item)
+            ("event_msg", "user_message") if !sub => *prompts.0.entry(day.to_string()).or_insert(0) += 1,
+            ("event_msg", "item_completed") if !sub && pl["item"]["type"] == "UserMessage" => *prompts.1.entry(day.to_string()).or_insert(0) += 1,
+            ("event_msg", "token_count") => {
+                let Some(t) = pl["info"]["total_token_usage"]["total_tokens"].as_u64() else { continue };
+                let add = if t >= prev { t - prev } else { t }; // a smaller total means the counter restarted
+                prev = t;
+                if add > 0 {
+                    *out.entry(format!("{day}|{model}")).or_insert(0) += add;
+                }
+            }
+            _ => {}
+        }
+    }
+    // a log that has both forms has each prompt twice
+    let prompts = if prompts.1.is_empty() { prompts.0 } else { prompts.1 };
+    out.extend(prompts.into_iter().map(|(d, n)| (format!("p|{d}"), n)));
+    active_time(stamps, &mut out);
     out
 }
 
@@ -142,23 +214,29 @@ fn day_str(dn: i64) -> String {
     format!("{:04}-{:02}-{:02}", if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+pub fn walk(d: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(d) else { return };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
             walk(&p, out);
-        } else if p.extension().is_some_and(|x| x == "jsonl") {
+        } else if p.to_string_lossy().ends_with(".jsonl") || p.to_string_lossy().ends_with(".jsonl.zst") {
             out.push(p);
         }
     }
 }
 
-pub fn refresh() {
-    let cp = cache_path();
+pub fn refresh(src: Src) {
+    let cp = cache_path(src);
     let mut cache: HashMap<String, Value> = std::fs::read(&cp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut files = vec![];
-    walk(&claude_dir().join("projects"), &mut files);
+    match src {
+        Src::Claude => walk(&home().join(".claude").join("projects"), &mut files),
+        Src::Codex => {
+            walk(&codex_dir().join("sessions"), &mut files);
+            walk(&codex_dir().join("archived_sessions"), &mut files);
+        }
+    }
     let mut fresh: HashMap<String, Value> = HashMap::new();
     for f in files {
         let Ok(md) = std::fs::metadata(&f) else { continue };
@@ -169,7 +247,13 @@ pub fn refresh() {
                 fresh.insert(key, c);
             }
             _ => {
-                fresh.insert(key, json!({ "sig": sig, "d": scan_file(&f) }));
+                fresh.insert(key, json!({ "sig": sig, "d": match src {
+                    Src::Claude => scan_file(&f),
+                    Src::Codex => {
+                        let b = std::fs::read(&f).unwrap_or_default();
+                        if f.extension().is_some_and(|x| x == "zst") { scan_codex(crate::util::decode(&b).as_bytes()) } else { scan_codex(&b) }
+                    }
+                } }));
             }
         }
     }
@@ -177,7 +261,6 @@ pub fn refresh() {
 
     let today = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() / 86400).unwrap_or(0) as i64;
     let mut st = Stats::default();
-    let (mut mw, mut ma): (HashMap<String, u64>, HashMap<String, u64>) = (HashMap::new(), HashMap::new());
     for c in fresh.values() {
         let Some(m) = c["d"].as_object() else { continue };
         for (k, t) in m {
@@ -192,24 +275,23 @@ pub fn refresh() {
                 "t" => { if wk { st.active_week += t; } }
                 _ => {
                     st.all += t;
-                    *ma.entry(model.to_string()).or_insert(0) += t;
+                    *st.models_all.entry(model.to_string()).or_insert(0) += t;
                     if wk {
                         st.week += t;
-                        *mw.entry(model.to_string()).or_insert(0) += t;
+                        *st.models.entry(model.to_string()).or_insert(0) += t;
                     }
                     if dn == today { st.today += t; }
                 }
             }
         }
     }
-    st.models = share(mw, st.week);
-    st.models_all = share(ma, st.all);
-    *CUR.lock().unwrap() = Some(st);
+    CUR.lock().unwrap()[src as usize] = Some(st);
 }
 
 /// the top two models by share, everything else as "Other"
-fn share(m: HashMap<String, u64>, total: u64) -> Vec<(String, u32)> {
-    let mut v: Vec<_> = m.into_iter().collect();
+fn share(m: &HashMap<String, u64>) -> Vec<(String, u32)> {
+    let total: u64 = m.values().sum();
+    let mut v: Vec<(String, u64)> = m.iter().map(|(k, t)| (k.clone(), *t)).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1));
     let mut out: Vec<(String, u32)> = vec![];
     let mut rest = 0;
@@ -229,7 +311,8 @@ fn cap(s: &str) -> String {
 /// background refresh, first pass at once then every 2 minutes
 pub fn start() {
     std::thread::spawn(|| loop {
-        refresh();
+        refresh(Src::Codex); // the small one first
+        refresh(Src::Claude);
         std::thread::sleep(Duration::from_secs(120));
     });
 }
@@ -243,8 +326,8 @@ pub fn fmt(n: u64) -> String {
     }
 }
 
-pub fn models_text(m: &[(String, u32)]) -> String {
-    m.iter().map(|(f, p)| format!("{f} {p}%")).collect::<Vec<_>>().join(" · ")
+pub fn models_text(m: &HashMap<String, u64>) -> String {
+    share(m).iter().map(|(f, p)| format!("{f} {p}%")).collect::<Vec<_>>().join(" · ")
 }
 pub fn hm(secs: u64) -> String {
     format!("{}h {}m", secs / 3600, secs % 3600 / 60)
@@ -259,29 +342,55 @@ fn n(x: u64) -> String {
     o
 }
 
-/// the stat lines to cycle through (empty until the first scan finishes)
-pub fn lines() -> Vec<String> {
-    let Some(s) = get() else { return vec![] };
-    let mut v = vec![format!("{} tokens this week", fmt(s.week)), format!("{} tokens all time", fmt(s.all)), format!("{} tokens today", fmt(s.today))];
-    if !s.models.is_empty() {
-        v.push(models_text(&s.models));
+/// both providers added up
+pub fn merged(a: &Stats, b: &Stats) -> Stats {
+    let mut s = a.clone();
+    s.week += b.week;
+    s.today += b.today;
+    s.all += b.all;
+    s.prompts_all += b.prompts_all;
+    s.prompts_week += b.prompts_week;
+    s.agents_all += b.agents_all;
+    s.active_week += b.active_week;
+    s
+}
+
+/// "All time: 3.8B tokens · 1,785 prompts · 17 agents" / "This week: 317 prompts · 18h 12m active"
+pub fn totals(s: &Stats) -> (String, String) {
+    (
+        format!("All time: {} tokens · {} prompts · {} agents", fmt(s.all), n(s.prompts_all), n(s.agents_all)),
+        format!("This week: {} prompts · {} active", n(s.prompts_week), hm(s.active_week)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn codex_rollout() {
+        let l = |t: &str, ty: &str, p: &str| format!("{{\"timestamp\":\"2026-12-22T10:{t}.000Z\",\"type\":\"{ty}\",\"payload\":{p}}}\n");
+        let tok = |n: u64| format!("{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"total_tokens\":{n}}}}}}}");
+        let log = l("00:00", "session_meta", "{\"source\":\"vscode\"}")
+            + &l("00:10", "turn_context", "{\"model\":\"gpt-6.3-astra\"}")
+            + &l("00:10", "event_msg", "{\"type\":\"user_message\",\"message\":\"hi\"}")
+            + &l("00:20", "event_msg", "{\"type\":\"token_count\",\"info\":null}")
+            + &l("00:30", "event_msg", &tok(100))
+            + &l("00:30", "event_msg", &tok(100)) // repeated by rate-limit updates
+            + &l("01:00", "event_msg", &tok(250))
+            + &l("30:00", "turn_context", "{\"model\":\"gpt-6.2-sol\"}")
+            + &l("30:00", "event_msg", &tok(40)); // counter restarted
+        let r = scan_codex(log.as_bytes());
+        assert_eq!(r["2026-12-22|GPT-6.3 Astra"], 250);
+        assert_eq!(r["2026-12-22|GPT-6.2 Sol"], 40);
+        assert_eq!(r["p|2026-12-22"], 1);
+        assert_eq!(r["t|2026-12-22"], 60);
+        assert!(!r.contains_key("a|2026-12-22"));
+        let item = l("00:05", "event_msg", "{\"type\":\"item_completed\",\"item\":{\"type\":\"UserMessage\"}}");
+        assert_eq!(scan_codex((log.clone() + &item).as_bytes())["p|2026-12-22"], 1);
+        assert_eq!(scan_codex((item.clone() + &item).as_bytes())["p|2026-12-22"], 2);
+        let sub = l("00:00", "session_meta", "{\"source\":{\"subagent\":{\"thread_spawn\":{}}}}") + &l("00:01", "event_msg", "{\"type\":\"user_message\"}");
+        let r = scan_codex(sub.as_bytes());
+        assert_eq!((r.get("a|2026-12-22"), r.get("p|2026-12-22")), (Some(&1), None));
+        assert_eq!(gpt_name("codex-auto-review"), "Codex Auto Review");
     }
-    v
-}
-
-/// The three two-line pages of the standalone card (all-time line, this-week line)
-pub fn pages() -> Vec<(String, String)> {
-    let Some(s) = get() else { return vec![] };
-    vec![
-        (format!("All time: {}", models_text(&s.models_all)), format!("This week: {}", models_text(&s.models))),
-        (format!("All time: {} tokens · {} prompts · {} agents", fmt(s.all), n(s.prompts_all), n(s.agents_all)), format!("This week: {} prompts · {} active", n(s.prompts_week), hm(s.active_week))),
-    ]
-}
-
-/// `first` plus the stats, one at a time, switching every 15 s (Discord rate-limits presence updates)
-pub fn rotate(first: &str) -> String {
-    let mut v = vec![first.to_string()];
-    v.extend(lines());
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    v[(t / 15) as usize % v.len()].clone()
 }
