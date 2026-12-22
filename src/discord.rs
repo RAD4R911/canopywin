@@ -157,9 +157,9 @@ pub fn start() {
         let mut shown: Option<Presence> = None;
         let mut scanned = Instant::now();
         loop {
-            // wake on a change; else now and then, to notice accounts and clients that came or went
+            // wake on a change; else now and then (soon while Discord is closed or its pipe is busy), to notice accounts and clients that came or went
             let want = {
-                let wait = Duration::from_secs(if conns.is_empty() { 30 } else { 60 });
+                let wait = Duration::from_secs(if conns.is_empty() { 3 } else { 60 });
                 let (w, _) = WAKE.wait_timeout_while(WANT.lock().unwrap(), wait, |w| *w == shown).unwrap();
                 w.clone()
             };
