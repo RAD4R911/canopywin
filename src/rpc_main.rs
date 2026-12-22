@@ -46,6 +46,12 @@ fn claude() -> (usize, usize, usize) {
     r
 }
 
+/// the account picked in CanopyWin's settings; empty = all
+fn account() -> String {
+    let v: serde_json::Value = std::fs::read(util::data_dir().join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    v["dc_account"].as_str().unwrap_or("").to_string()
+}
+
 /// true once this is the only one running; any other standalone card is told to quit first
 fn take_over(quit: HANDLE) -> bool {
     unsafe {
@@ -98,6 +104,7 @@ fn main() {
         let codex_art = mode.codex_first(); // the leader is the big picture
         discord::update(discord::Presence {
             on: open > 0 || codex.is_some(),
+            account: account(),
             name: aicard::title(mode).into(),
             details,
             state,

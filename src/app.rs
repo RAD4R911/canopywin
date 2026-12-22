@@ -1166,6 +1166,7 @@ impl App {
             lines = vec![a, b];
         }
         let p = crate::discord::Presence {
+            account: d.s.dc_account.clone(),
             big_img: if big { ai_art } else { String::new() },
             name: mode.filter(|_| big && d.s.dc_title).map(|m| aicard::title(m).to_string()).unwrap_or_default(),
             on: d.s.discord && (d.s.dc_idle || !idle) && !clawd_rpc_running(),
@@ -1336,6 +1337,12 @@ impl App {
             Share => s.share = !s.share,
             Cam => s.cam = !s.cam,
             MicItem => s.mic_item = !s.mic_item,
+            DcAccount => {
+                let ids: Vec<String> = std::iter::once(String::new()).chain(crate::discord::accounts().into_iter().map(|a| a.0)).collect();
+                let i = ids.iter().position(|x| *x == s.dc_account).unwrap_or(0) as i32;
+                let step = if dir == 0 { 1 } else { dir };
+                s.dc_account = ids[(i + step).rem_euclid(ids.len() as i32) as usize].clone();
+            }
             DcGame => s.dc_game = !s.dc_game,
             DcSong => s.dc_song = !s.dc_song,
             DcAi => {

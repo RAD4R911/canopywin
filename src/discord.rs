@@ -8,13 +8,14 @@ use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::{Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CLIENT_ID: &str = "1573464682612662453";
 
 #[derive(Clone, PartialEq, Default)]
 pub struct Presence {
     pub on: bool,
+    pub account: String, // user id of the account to show it on; empty = all of them
     pub details: String,
     pub state: String,
     pub start: Option<u64>, // shows "elapsed" from here (the game's start); else since CanopyWin started
@@ -61,9 +62,28 @@ fn read_frame(f: &mut File) -> std::io::Result<(u32, Value)> {
     Ok((op, serde_json::from_slice(&b).unwrap_or(Value::Null)))
 }
 
-fn connect() -> Option<File> {
-    for i in 0..10 {
-        let path = format!(r"\\.\pipe\discord-ipc-{i}");
+/// One logged-in account. A Discord client opens one pipe per account it is signed in to.
+struct Conn {
+    pipe: usize,
+    id: String,
+    name: String,
+    f: File,
+}
+
+static ACCOUNTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// (user id, username) of the accounts Discord is signed in to, for the settings window
+pub fn accounts() -> Vec<(String, String)> {
+    ACCOUNTS.lock().unwrap().clone()
+}
+
+/// connects to every pipe not connected yet
+fn connect(conns: &mut Vec<Conn>) {
+    for pipe in 0..10 {
+        if conns.iter().any(|c| c.pipe == pipe) {
+            continue;
+        }
+        let path = format!(r"\\.\pipe\discord-ipc-{pipe}");
         if let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
             if frame(&mut f, 0, &json!({ "v": 1, "client_id": CLIENT_ID })).is_err() {
                 continue;
@@ -71,14 +91,23 @@ fn connect() -> Option<File> {
             match read_frame(&mut f) {
                 Ok((1, v)) if v["evt"] == "READY" => {
                     logm(&format!("discord: connected on {path}"));
-                    return Some(f);
+                    let u = |k: &str| v["data"]["user"][k].as_str().unwrap_or("").to_string();
+                    conns.push(Conn { pipe, id: u("id"), name: u("username"), f });
                 }
                 Ok((_, v)) => logm(&format!("discord: handshake refused: {v}")),
                 Err(e) => logm(&format!("discord: handshake failed: {e}")),
             }
         }
     }
-    None
+}
+
+fn remember(conns: &[Conn]) {
+    let mut list: Vec<(String, String)> = conns.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+    list.sort();
+    list.dedup();
+    if !list.is_empty() {
+        *ACCOUNTS.lock().unwrap() = list;
+    }
 }
 
 fn activity(p: &Presence, start: u64) -> Value {
@@ -113,7 +142,7 @@ fn send(f: &mut File, p: &Presence, start: u64, n: &mut u64) -> std::io::Result<
     }
     if v["evt"] == "ERROR" {
         logm(&format!("discord: {}", v["data"]));
-    } else if std::env::var_os("CANOPY_DEBUG").is_some() {
+    } else if p.on && std::env::var_os("CANOPY_DEBUG").is_some() {
         let d = &v["data"]; // Discord echoes the card it accepted
         logm(&format!("card: {} | {} | {} | big {} | small {}", d["name"], d["details"], d["state"], d["assets"]["large_image"], d["assets"]["small_image"]));
     }
@@ -124,36 +153,29 @@ pub fn start() {
     spawn("discord", || {
         let start = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let mut n = 0u64;
+        let mut conns: Vec<Conn> = vec![];
+        let mut shown: Option<Presence> = None;
+        let mut scanned = Instant::now();
         loop {
-            // wait until the presence is wanted
+            // wake on a change; else now and then, to notice accounts and clients that came or went
             let want = {
-                let mut w = WANT.lock().unwrap();
-                while !w.as_ref().map(|p| p.on).unwrap_or(false) {
-                    w = WAKE.wait(w).unwrap();
-                }
-                w.clone().unwrap()
+                let wait = Duration::from_secs(if conns.is_empty() { 30 } else { 60 });
+                let (w, _) = WAKE.wait_timeout_while(WANT.lock().unwrap(), wait, |w| *w == shown).unwrap();
+                w.clone()
             };
-            let Some(mut f) = connect() else {
-                std::thread::sleep(Duration::from_secs(30)); // Discord isn't running
-                continue;
-            };
-            let mut shown = want;
-            if send(&mut f, &shown, start, &mut n).is_err() {
-                continue;
+            let Some(p) = want.clone() else { continue };
+            shown = want;
+            if p.on && (conns.is_empty() || scanned.elapsed() > Duration::from_secs(14)) || !p.on && accounts().is_empty() {
+                connect(&mut conns);
+                scanned = Instant::now();
             }
-            loop {
-                let next = {
-                    let w = WANT.lock().unwrap();
-                    let (w, _) = WAKE.wait_timeout_while(w, Duration::from_secs(60), |w| w.as_ref() == Some(&shown)).unwrap();
-                    w.clone().unwrap_or_default()
-                };
-                if send(&mut f, &next, start, &mut n).is_err() {
-                    break; // reconnect
-                }
-                shown = next;
-                if !shown.on {
-                    let _ = frame(&mut f, 2, &json!({}));
-                    break; // close the pipe; the outer loop sleeps until it's switched back on
+            // accounts that weren't chosen get an empty card, which clears what an earlier choice left there
+            let off = Presence::default();
+            conns.retain_mut(|c| send(&mut c.f, if p.account.is_empty() || p.account == c.id { &p } else { &off }, start, &mut n).is_ok());
+            remember(&conns);
+            if !p.on {
+                for mut c in conns.drain(..) {
+                    let _ = frame(&mut c.f, 2, &json!({})); // close the pipes until it's switched back on
                 }
             }
         }

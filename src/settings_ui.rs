@@ -19,7 +19,7 @@ pub enum Opt {
     Idle, Stealth, Flick, Knock, FlickSens, Peek, Viz, SongPop,
     Notifs, BtPops, NetPops, DlPops, KbPops, DevPops, CallPop,
     Calls, Share, Cam, MicItem,
-    Discord, DcGame, DcSong, DcAi, DcClawd, DcStats, DcTitle, DcDsh, DcTimer, DcIdle,
+    Discord, DcAccount, DcGame, DcSong, DcAi, DcClawd, DcStats, DcTitle, DcDsh, DcTimer, DcIdle,
     Checkins, CheckinMins,
     Version, OpenLog, Report, Redetect, Quit,
 }
@@ -36,6 +36,16 @@ pub struct Row {
     pub sub: String,
     pub kind: Kind,
     pub enabled: bool,
+}
+fn account_name(s: &Settings) -> String {
+    if s.dc_account.is_empty() {
+        return "All accounts".into();
+    }
+    match crate::discord::accounts().into_iter().find(|a| a.0 == s.dc_account) {
+        Some((_, n)) if n.chars().count() > 13 => n.chars().take(12).collect::<String>() + "…",
+        Some((_, n)) => n,
+        None => "Not logged in".into(),
+    }
 }
 /// the choices of "AI on the card", as (Claude, Codex, Codex first)
 pub const AI: [(bool, bool, bool); 5] = [(true, true, false), (true, true, true), (true, false, false), (false, true, false), (false, false, false)];
@@ -119,6 +129,7 @@ pub fn rows(page: usize, v: &View) -> Vec<Row> {
         ],
         4 => vec![
             row(Discord, "Show CanopyWin on Discord", "Rich Presence on your Discord profile", Toggle(s.discord)),
+            Row { enabled: s.discord, ..row(DcAccount, "Discord account", "Which logged-in account shows the card (the standalone cards follow this too)", Choice(account_name(s))) },
             Row { enabled: s.discord, ..row(DcGame, "The game you're playing", "\"Playing War Thunder\"", Toggle(s.dc_game)) },
             Row { enabled: s.discord, ..row(DcSong, "The song you're listening to", "Title and artist", Toggle(s.dc_song)) },
             Row { enabled: s.discord, ..row(DcAi, "AI on the card", "Status, art and stats of Claude Code, Codex / ChatGPT, or both", Choice(ai_choice(s).into())) },
