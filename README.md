@@ -33,6 +33,17 @@ Live busy and idle status works without hooks. It comes from `~/.claude/sessions
 - Drawn on the graphics card, and only while it is open. The island itself stays software-rendered.
 - `CanopyWin.exe --np-shot <folder> [covers...]` draws sample frames to PNG files without opening a window.
 
+### Recently played and up next
+
+The covers on the left were played before, the ones on the right come next. Windows does not share a player's queue, so the right side needs a small script in the Spotify desktop app (other players leave it empty):
+
+```
+powershell -ExecutionPolicy Bypass -File tools\spotify-queue\install.ps1
+```
+
+- It adds one script to Spotify's `Apps\xpui.spa` and restarts Spotify. `-Remove` takes it out again. Run it again after a Spotify update.
+- The script posts the current and next 5 songs to `127.0.0.1:47873`. CanopyWin only listens on this PC, only to Spotify's page, and loads covers only from `i.scdn.co`.
+
 ### Replace Win+L
 
 Win+L opens the music view on the main screen (other screens go black), and so does putting the PC to sleep; a click or typing brings up the password box.

@@ -28,6 +28,7 @@ mod src_media;
 mod src_misc;
 mod src_notif;
 mod src_priv;
+mod src_queue;
 mod src_sys;
 mod src_viz;
 mod src_flick;
@@ -903,6 +904,7 @@ fn main() {
 
         // background sources (all native, all cheap)
         src_media::start();
+        src_queue::start();
         src_sys::start();
         src_priv::start();
         src_notif::start();

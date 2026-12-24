@@ -131,6 +131,8 @@ pub enum Ev {
     LockSetup(bool),
     SignIn(crate::signin::Answer),
     Lyrics(String, Option<crate::lyrics::Lines>),
+    Queue(crate::src_queue::Queue),
+    QueueArt(String, Option<Vec<u8>>),
 }
 
 static TX: OnceLock<Mutex<Sender<Ev>>> = OnceLock::new();

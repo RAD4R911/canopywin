@@ -15,7 +15,8 @@ use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1Geometry};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 
 // ---------- recent songs (the carousel) ----------
-const KEEP: usize = 5;
+const KEEP: usize = 12; // more than fit, to fill in for songs that are skipped
+const SIDE: usize = 2; // cards on each side of the playing one
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Song {
@@ -33,6 +34,10 @@ impl Song {
     pub fn key(&self) -> String {
         format!("{}|{}", self.title, self.artist)
     }
+    /// Windows may name only the first artist where the queue names them all
+    fn card_key(&self) -> String {
+        format!("{}|{}", self.title.trim(), self.artist.split(',').next().unwrap_or("").trim()).to_lowercase()
+    }
 }
 
 /// newest first; kept on disk so the carousel isn't empty after a restart
@@ -40,6 +45,9 @@ impl Song {
 pub struct History {
     pub songs: Vec<Song>,
     pub gen: u32, // goes up with every change
+    queue: crate::src_queue::Queue,
+    queue_on: bool, // the playing app is the one the queue comes from
+    covers: std::collections::HashMap<String, Option<Arc<Vec<u8>>>>, // of the queue, by address; None = asked for
 }
 impl History {
     fn dir() -> std::path::PathBuf {
@@ -53,7 +61,69 @@ impl History {
         }
         songs.retain(|s| s.art.is_some());
         songs.truncate(KEEP);
-        History { songs, gen: 1 }
+        History { songs, gen: 1, ..Default::default() }
+    }
+    pub fn set_queue(&mut self, q: crate::src_queue::Queue) {
+        self.covers.retain(|u, _| q.next.iter().chain([&q.current]).any(|i| i.img == *u));
+        self.queue = q;
+        self.gen += 1;
+    }
+    /// which app plays now
+    pub fn source(&mut self, app: &str) {
+        let on = app.to_lowercase().contains("spotify");
+        if on != self.queue_on {
+            self.queue_on = on;
+            self.gen += 1;
+        }
+    }
+    pub fn queue_art(&mut self, url: String, b: Option<Vec<u8>>) {
+        if let (Some(b), Some(c)) = (b, self.covers.get_mut(&url)) {
+            *c = Some(Arc::new(b));
+            self.gen += 1;
+        }
+    }
+    /// covers of the next songs nobody asked for yet
+    pub fn wanted(&mut self) -> Vec<String> {
+        let v: Vec<String> = self.upcoming().into_iter().take(SIDE + 1).map(|i| i.img.clone()).filter(|u| !u.is_empty() && !self.covers.contains_key(u)).collect();
+        for u in &v {
+            self.covers.insert(u.clone(), None);
+        }
+        v
+    }
+    /// The songs after the playing one. Windows and Spotify report a change at slightly different moments, so the
+    /// playing song can already be further along in the queue, or not have reached its start yet.
+    fn upcoming(&self) -> Vec<&crate::src_queue::Item> {
+        let Some(cur) = self.songs.first().filter(|_| self.queue_on) else { return vec![] };
+        let all: Vec<_> = [&self.queue.current].into_iter().chain(&self.queue.next).filter(|i| !i.title.is_empty()).collect();
+        let at = all.iter().position(|i| Song::new(&i.title, &i.artist, None).card_key() == cur.card_key());
+        all[at.map(|i| i + 1).unwrap_or(0)..].to_vec()
+    }
+    /// what the carousel shows: (key, place, song). Left = played before, middle = playing, right = next.
+    fn layout(&self) -> Vec<(String, f32, Song)> {
+        let mut out: Vec<(String, f32, Song)> = vec![];
+        let mut put = |at: f32, s: Song| {
+            // the queue can hold a song twice
+            let mut k = s.card_key();
+            while out.iter().any(|o| o.0 == k) {
+                k.push('+');
+            }
+            out.push((k, at, s));
+        };
+        if let Some(s) = self.songs.first() {
+            put(0.0, s.clone());
+        }
+        for (i, q) in self.upcoming().into_iter().take(SIDE).enumerate() {
+            let mut s = Song::new(&q.title, &q.artist, None);
+            s.art = self.covers.get(&q.img).cloned().flatten();
+            put(i as f32 + 1.0, s);
+        }
+        // a song that comes next is not shown again as played; older ones move up instead
+        // (sounds of web pages have no artist and are not songs)
+        let next: Vec<String> = self.upcoming().into_iter().take(SIDE).map(|q| Song::new(&q.title, &q.artist, None).card_key()).collect();
+        for (i, s) in self.songs.iter().skip(1).filter(|s| !s.artist.is_empty() && !next.contains(&s.card_key())).take(SIDE).enumerate() {
+            put(-(i as f32) - 1.0, s.clone());
+        }
+        out
     }
     /// a song started playing
     pub fn touch(&mut self, title: &str, artist: &str) {
@@ -211,10 +281,6 @@ fn mixc(a: C, b: C, t: f32) -> C {
 }
 fn rnd(i: usize, k: f32) -> f32 {
     ((i as f32 * 12.9898 + k * 78.233).sin() * 43758.547).rem_euclid(1.0)
-}
-/// where the r-th newest of n songs sits in the ring
-fn slot_of(r: usize, n: usize) -> f32 {
-    if r <= n / 2 { -(r as f32) } else { (n - r) as f32 }
 }
 
 impl NowPlaying {
@@ -429,25 +495,25 @@ impl NowPlaying {
         }
         let first = self.gen == 0;
         self.gen = hist.gen;
-        let n = hist.songs.len();
         for c in &mut self.cards {
             c.live = false;
         }
-        for (r, s) in hist.songs.iter().enumerate() {
-            let (key, to) = (s.key(), slot_of(r, n));
+        for (key, to, s) in &hist.layout() {
+            let (key, to) = (key.clone(), *to);
             let len = s.art.as_ref().map(|a| a.len()).unwrap_or(0);
             let i = match self.cards.iter().position(|c| c.key == key) {
                 Some(i) => i,
                 None => {
-                    // new songs come in from the right
-                    let from = if first { to * 1.6 } else { to + 1.4 };
+                    // new songs come in from their own side
+                    let from = if first { to * 1.6 } else if to < 0.0 { to - 1.4 } else { to + 1.4 };
                     self.cards.push(Card { key, art_len: usize::MAX, surf: None, blur: None, accent: C(0.85, 0.87, 0.9, 1.0), slot: Spring::soft(from), vis: 0.0, live: true });
                     self.cards.len() - 1
                 }
             };
             let c = &mut self.cards[i];
             c.live = true;
-            if c.art_len != len {
+            // (a song that moves up from the queue keeps its cover until Windows sends its own)
+            if c.art_len != len && (len > 0 || c.surf.is_none()) {
                 c.art_len = len;
                 let art = s.art.as_ref().and_then(|b| self.g.load_cover(b));
                 c.blur = s.art.as_ref().and_then(|b| self.g.load_blur(b)).and_then(|b| {
@@ -463,14 +529,14 @@ impl NowPlaying {
                 c.surf = Self::draw_card(&self.g, s, art.as_ref(), self.scale);
             }
             if (to - c.slot.x).abs() > 2.2 {
-                // round the back of the ring: vanish here, appear there
+                // too far to slide past the others: vanish here, appear there
                 c.slot.snap(to + (to - c.slot.x).signum() * 0.5);
                 c.vis = 0.0;
             }
             // the spring counts in hundredths, it settles at 0.05
             c.slot.set(to);
         }
-        let key = hist.songs.first().map(|s| s.key()).unwrap_or_default();
+        let key = hist.songs.first().map(|s| s.card_key()).unwrap_or_default();
         if key != self.back_key {
             self.changed = self.t;
         }
@@ -620,7 +686,7 @@ impl NowPlaying {
         for (b, n) in self.bands.iter_mut().zip(want) {
             *b += (n - *b) * (dt * if n > *b { 22.0 } else { 7.0 }).min(1.0);
         }
-        let cur_key = hist.songs.first().map(|s| s.key()).unwrap_or_default();
+        let cur_key = hist.songs.first().map(|s| s.card_key()).unwrap_or_default();
         let target = self.cards.iter().find(|c| c.key == cur_key).map(|c| c.accent).unwrap_or(self.accent);
         self.accent = mixc(self.accent, target, (dt * 4.0).min(1.0));
         let pos = d.media_pos() + 0.12; // the eye wants the words a touch early
@@ -773,6 +839,13 @@ impl NowPlaying {
             let (cw, ch) = ((CW + CM * 2.0) * sc, (CH + CM * 2.0) * sc);
             g.image_3d(&s.bmp, cw, ch, x, y, sway - sl.clamp(-1.6, 1.6) * 27.0, o * ease_out(c.vis));
         }
+        // what the two sides are
+        for (side, name) in [(-1.0, "RECENTLY PLAYED"), (1.0, "UP NEXT")] {
+            let a = self.cards.iter().filter(|c| c.live && c.slot.target * side > 0.5).map(|c| c.vis).fold(0.0, f32::max) * (1.0 - fo.min(1.0));
+            if a > 0.0 {
+                g.text(name, R::new(self.w / 2.0 + side * 440.0 - 150.0, cy - 262.0, 300.0, 24.0), &f(14.0, 700), WHITE.a(0.8 * a), Align::C);
+            }
+        }
     }
 
     /// short light rays all around the cover, as long as the music is loud
@@ -838,7 +911,7 @@ impl NowPlaying {
         let art = R::new(m.x + 8.0, m.y + 8.0, 44.0, 44.0);
         let vol = self.vol.filter(|_| self.t - self.vol_t < 1.6);
         let g = &self.g;
-        let cur = hist.songs.first().map(|s| s.key()).unwrap_or_default();
+        let cur = hist.songs.first().map(|s| s.card_key()).unwrap_or_default();
         match self.cards.iter().find(|c| c.key == cur).and_then(|c| c.surf.as_ref()) {
             // the cover part of the finished card
             Some(s) if d.media.active => {
@@ -931,6 +1004,15 @@ pub fn shot_main(args: &[String]) {
         hist.songs.push(Song::new(t, a, args.get(1 + i).and_then(|p| std::fs::read(p).ok())));
     }
     hist.gen = 1;
+    // the last two covers double as the queue
+    let q = |i: usize| crate::src_queue::Item { title: names[i].0.into(), artist: names[i].1.into(), img: format!("{i}") };
+    let queue = |cur: usize, next: &[usize]| { let mut x = crate::src_queue::Queue::default(); x.current = q(cur); x.next = next.iter().map(|i| q(*i)).collect(); x };
+    let more: Vec<Song> = hist.songs.split_off(3);
+    hist.source("Spotify.exe");
+    hist.set_queue(queue(0, &[3, 4]));
+    for (i, s) in more.iter().enumerate() {
+        hist.covers.insert(format!("{}", i + 3), s.art.clone());
+    }
     d.media = crate::model::MediaInfo { active: true, title: names[0].0.into(), artist: names[0].1.into(), playing: true, pos: 0.0, dur: 214.0, at_ms: now_ms(), app: String::new(), can_seek: true };
     let lines: Lines = Arc::new(crate::lyrics::parse_lrc("[00:06.00]Lanterns on the water\n[00:10.00]carry every little wish away\n[00:14.00]slow down, stay with me\n[00:18.00]ضوء القمر على الطريق\n[00:22.00]\n[00:26.00]紙の灯りが揺れている夜の川"));
     let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
@@ -943,11 +1025,12 @@ pub fn shot_main(args: &[String]) {
     while k < shots.len() {
         t += 1.0 / 60.0;
         if t > 30.0 && hist.songs[0].title == names[0].0 {
-            let s = hist.songs.pop().unwrap();
+            // the next song starts: everything moves one place to the left
+            let s = more[0].clone();
             d.media.title = s.title.clone();
             d.media.artist = s.artist.clone();
-            hist.songs.insert(0, s);
-            hist.gen += 1;
+            hist.touch(&s.title, &s.artist);
+            hist.set_queue(queue(3, &[4, 2]));
         }
         d.media.pos = t;
         d.media.at_ms = now_ms();
@@ -973,14 +1056,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_slots_are_distinct() {
-        for n in 1..=KEEP {
-            let mut v: Vec<i32> = (0..n).map(|r| slot_of(r, n) as i32).collect();
-            assert_eq!(v[0], 0);
-            v.sort();
-            v.dedup();
-            assert_eq!(v.len(), n);
+    fn played_songs_go_left_and_the_queue_goes_right() {
+        let item = |t: &str| crate::src_queue::Item { title: t.into(), artist: "x, y".into(), img: String::new() };
+        let show = |h: &History| h.layout().iter().map(|(_, p, s)| (*p as i32, s.title.clone())).collect::<Vec<_>>();
+        let want = |v: &[(i32, &str)]| v.iter().map(|(p, t)| (*p, t.to_string())).collect::<Vec<_>>();
+        let mut h = History::default();
+        for t in ["older", "old", "b", "a", "now"] {
+            h.songs.insert(0, Song::new(t, "x", None));
         }
+        h.songs.insert(1, Song::new("(4) WhatsApp", "", None));
+        let left = [(-1, "a"), (-2, "b")];
+        assert_eq!(show(&h), want(&[&[(0, "now")][..], &left].concat()));
+        let mut q = crate::src_queue::Queue::default();
+        q.current = item("now");
+        q.next = ["n1", "a", "n3"].map(item).to_vec();
+        h.set_queue(q);
+        // another app plays: its queue is unknown
+        h.source("chrome");
+        assert_eq!(show(&h).len(), 3);
+        h.source("Spotify.exe");
+        // "a" comes next again: not on the left too, the older ones move up
+        assert_eq!(show(&h), want(&[(0, "now"), (1, "n1"), (2, "a"), (-1, "b"), (-2, "old")]));
+        let mut k: Vec<String> = h.layout().into_iter().map(|c| c.0).collect();
+        k.sort();
+        k.dedup();
+        assert_eq!(k.len(), 5);
+        // Windows was quicker than Spotify's script
+        h.songs.insert(0, Song::new("n1", "x", None));
+        assert_eq!(show(&h)[1..3], want(&[(1, "a"), (2, "n3")]));
     }
     #[test]
     fn history_moves_songs_to_the_front() {

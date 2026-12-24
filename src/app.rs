@@ -724,6 +724,9 @@ impl App {
             np.lyr_asked = key.clone();
             crate::lyrics::request(key.clone(), self.d.media.title.clone(), self.d.media.artist.clone(), self.d.media.dur);
         }
+        for u in self.hist.wanted() {
+            crate::src_queue::cover(u);
+        }
         let found = self.lyrics.as_ref().filter(|l| l.0 == key).map(|l| &l.1);
         if matches!(found, Some(None)) {
             np.say("No synced lyrics for this song");
@@ -819,6 +822,7 @@ impl App {
                 self.first_media = false;
                 let started = m.active && !self.d.media.active;
                 self.d.media = m;
+                self.hist.source(&self.d.media.app);
                 if self.d.media.active {
                     self.hist.touch(&self.d.media.title, &self.d.media.artist);
                 }
@@ -877,6 +881,8 @@ impl App {
                 self.lock_note(if ok { "" } else { "Needs your OK in the Windows permission prompt" });
             }
             Ev::Lyrics(key, l) => self.lyrics = Some((key, l)),
+            Ev::Queue(q) => self.hist.set_queue(q),
+            Ev::QueueArt(url, b) => self.hist.queue_art(url, b),
             Ev::Bright(v) => self.show_ov(OvKind::Bright(v), 1800),
             Ev::LockKey { caps, num, changed_caps } => {
                 let k = if changed_caps { OvKind::Key { name: "caps", on: caps } } else { OvKind::Key { name: "num", on: num } };
