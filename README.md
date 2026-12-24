@@ -23,3 +23,23 @@ Add the following hooks to `~/.claude/settings.json` (`UserPromptSubmit`, `PreTo
 { "type": "command", "command": "\"C:/path/to/CanopyWin.exe\" --hook", "timeout": 5 }
 ```
 Live busy and idle status works without hooks. It comes from `~/.claude/sessions`.
+
+## Full-screen music view
+
+`Ctrl+Alt+M` (change it in Settings > Music view) covers the screen with the current album art, a carousel of recent covers, synced lyrics, a clock and controls.
+
+- Space: play / pause, Left / Right: previous / next, L: lyrics, mouse wheel: volume, Esc: close.
+- Lyrics come from lrclib.net. Only the title and artist are sent, only while the view is open and "Synced lyrics" is on.
+- Drawn on the graphics card, and only while it is open. The island itself stays software-rendered.
+- `CanopyWin.exe --np-shot <folder> [covers...]` draws sample frames to PNG files without opening a window.
+
+### Replace Win+L
+
+Win+L opens the music view on the main screen (other screens go black), and so does putting the PC to sleep; a click or typing brings up the password box.
+
+- Windows only gives up Win+L while the user policy `DisableLockWorkstation` is 1. CanopyWin sets it while the option is on and lifts it to lock. `--lock-setup` (elevated, once) lets the user set values in `HKCU\...\Policies\System`.
+- Until the real lock the PC is covered, not locked.
+- `--lock-guard` is a helper process: if CanopyWin dies it gives Win+L back, and locks if the view was up.
+- Debug builds: `--lock-dry` does everything except the real lock.
+- It opens with the Windows password: what is typed is checked by Windows itself (`LogonUser`) and wiped, never stored. 5 wrong tries, a second Win+L, lost focus, the screen turning off or a crash go to the real lock.
+- A Windows Hello PIN can't be checked by other programs: use "Use Windows sign-in" for that.

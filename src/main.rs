@@ -12,9 +12,13 @@ mod gfx;
 mod i18n;
 mod icons;
 mod island;
+mod lock;
+mod lyrics;
+mod nowplaying;
 mod reply;
 mod model;
 mod settings;
+mod signin;
 mod src_audio;
 mod src_bright;
 mod src_bt;
@@ -97,6 +101,18 @@ pub fn create_island_window() -> Option<HWND> {
 }
 pub fn create_widget_window() -> Option<HWND> {
     create("CanopyWidget", WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+}
+
+pub fn create_now_window(r: RECT) -> Option<HWND> {
+    let c = wide("CanopyNow");
+    let t = wide("CanopyWin music");
+    // drawn by DirectComposition, so Windows keeps no copy of its own
+    let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    unsafe { CreateWindowExW(ex, PCWSTR(c.as_ptr()), PCWSTR(t.as_ptr()), WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, hinst(), None).ok() }
+}
+
+pub fn create_cover_window() -> Option<HWND> {
+    create("CanopyCover", WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
 }
 
 pub fn create_settings_window() -> Option<HWND> {
@@ -184,6 +200,10 @@ extern "system" fn settings_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 });
                 return LRESULT(0);
             }
+            WM_KEYDOWN | WM_SYSKEYDOWN if with_app(|a| a.capture_key(w.0 as u32)).unwrap_or(false) => return LRESULT(0),
+            WM_KILLFOCUS => {
+                with_app(|a| a.end_capture(String::new()));
+            }
             WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => {
                 with_app(|a| a.close_settings());
                 return LRESULT(0);
@@ -205,6 +225,110 @@ extern "system" fn settings_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                     }
                     a.pump();
                 });
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(h, m, w, l)
+    }
+}
+
+// ---------- the other screens while the music view is the lock screen ----------
+extern "system" fn cover_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        match m {
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_ERASEBKGND => {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(h, &mut rc);
+                FillRect(HDC(w.0 as *mut _), &rc, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                return LRESULT(1);
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                with_app(|a| a.leave_lock());
+                return LRESULT(0);
+            }
+            WM_CLOSE => return LRESULT(0),
+            _ => {}
+        }
+        DefWindowProcW(h, m, w, l)
+    }
+}
+
+// ---------- full-screen music view ----------
+extern "system" fn now_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    use nowplaying::NAct;
+    unsafe {
+        match m {
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_SETCURSOR => {
+                let (show, btn) = with_app(|a| a.np.as_ref().map(|n| (n.cursor_visible(), n.hover.is_some()))).flatten().unwrap_or((true, false));
+                if !show { SetCursor(None); } else if btn { gfx::cursor_hand() } else { gfx::cursor_arrow() }
+                return LRESULT(1);
+            }
+            WM_MOUSEMOVE => {
+                with_app(|a| {
+                    if let Some(n) = &mut a.np {
+                        n.mouse_move(lo(l), hi(l));
+                    }
+                });
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                SetCapture(h);
+                with_app(|a| {
+                    if let Some(n) = &mut a.np {
+                        n.mouse_move(lo(l), hi(l));
+                        n.press = n.hover;
+                    }
+                });
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                with_app(|a| {
+                    let Some(n) = &mut a.np else { return };
+                    let (x, y) = n.at(lo(l), hi(l));
+                    let hit = n.hit(x, y);
+                    match n.press.take() {
+                        Some(p) if hit == Some(p) => {
+                            let f = n.frac(p, x);
+                            a.now_action(p, f);
+                        }
+                        None if hit.is_none() && n.locked => a.leave_lock(),
+                        _ => {}
+                    }
+                });
+                return LRESULT(0);
+            }
+            WM_RBUTTONUP => {
+                with_app(|a| a.leave_lock());
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                with_app(|a| a.now_wheel(((w.0 >> 16) & 0xFFFF) as i16 as i32));
+                return LRESULT(0);
+            }
+            WM_CHAR if with_app(|a| a.lock_char(w.0 as u16)).unwrap_or(false) => return LRESULT(0),
+            // Alt on its own must not start a window menu
+            WM_SYSCOMMAND if w.0 & 0xFFF0 == SC_KEYMENU as usize => return LRESULT(0),
+            WM_KEYDOWN if with_app(|a| a.lock_typing() || a.is_locked_view() && w.0 == VK_L.0 as usize).unwrap_or(false) => return LRESULT(0),
+            // bit 30: the key is being held down
+            WM_KEYDOWN if l.0 & (1 << 30) == 0 => {
+                let act = match VIRTUAL_KEY(w.0 as u16) {
+                    VK_ESCAPE => NAct::Close,
+                    VK_SPACE => NAct::PlayPause,
+                    VK_LEFT => NAct::Prev,
+                    VK_RIGHT => NAct::Next,
+                    VK_L => NAct::Lyrics,
+                    _ => return LRESULT(0),
+                };
+                with_app(|a| a.now_action(act, 0.0));
+                return LRESULT(0);
+            }
+            WM_CLOSE => {
+                with_app(|a| a.now_action(NAct::Close, 0.0));
                 return LRESULT(0);
             }
             _ => {}
@@ -535,6 +659,13 @@ extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            lock::WM_APP_LOCK => {
+                with_app(|a| {
+                    a.lock_key(w.0, l.0 != 0);
+                    a.pump();
+                });
+                return LRESULT(0);
+            }
             WM_HOTKEY => {
                 with_app(|a| {
                     a.hotkey(w.0 as i32);
@@ -566,6 +697,7 @@ extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_DISPLAYCHANGE => {
+                with_app(|a| a.display_changed());
                 SetTimer(h, ID_REBUILD, 500, None);
             }
             WM_SETTINGCHANGE => {
@@ -578,12 +710,37 @@ extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_POWERBROADCAST => {
                 with_app(|a| {
+                    match w.0 as u32 {
+                        4 => a.suspend(), // PBT_APMSUSPEND
+                        7 => {
+                            a.power(false); // resumed by the user
+                            a.woke();
+                        }
+                        18 => a.power(false), // resumed, maybe only for a moment and with the screen off
+                        0x8013 if l.0 != 0 => {
+                            // a power setting we asked for: the screen (0 off, 1 on, 2 dimmed)
+                            let s = &*(l.0 as *const windows::Win32::System::Power::POWERBROADCAST_SETTING);
+                            if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
+                                a.power(s.Data[0] == 0);
+                                if s.Data[0] != 0 {
+                                    a.woke();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                     a.read_battery(true);
                     a.pump();
                 });
                 return LRESULT(1);
             }
             WM_WTSSESSION_CHANGE => {
+                if [WTS_SESSION_LOCK, WTS_CONSOLE_DISCONNECT, WTS_SESSION_UNLOCK].contains(&(w.0 as u32)) {
+                    with_app(|a| a.session_locked());
+                }
+                if [WTS_SESSION_LOCK, WTS_SESSION_UNLOCK].contains(&(w.0 as u32)) {
+                    with_app(|a| a.windows_locked(w.0 as u32 == WTS_SESSION_LOCK));
+                }
                 if w.0 as u32 == WTS_SESSION_UNLOCK {
                     with_app(|a| a.unlocked());
                 }
@@ -649,6 +806,16 @@ fn main() {
         src_claude::hook_main();
         return;
     }
+    if args.len() >= 3 && args[1] == "--lock-setup" {
+        return lock::setup_main(&args[2]);
+    }
+    if args.len() >= 3 && args[1] == "--lock-guard" {
+        return lock::guard_main(args[2].parse().unwrap_or(0));
+    }
+    if args.len() >= 3 && args[1] == "--np-shot" {
+        nowplaying::shot_main(&args[2..]);
+        return;
+    }
     unsafe {
         // one copy only
         let name = wide("Local\\CanopyWin.Native.Single");
@@ -665,6 +832,8 @@ fn main() {
         register("CanopyIsland", Some(island_proc));
         register("CanopyWidget", Some(widget_proc));
         register("CanopySettings", Some(settings_proc));
+        register("CanopyNow", Some(now_proc));
+        register("CanopyCover", Some(cover_proc));
         reply::register();
         let Some(main) = create("CanopyMain", WS_EX_TOOLWINDOW) else { return };
         MAIN_HWND.store(main.0 as isize, Ordering::SeqCst);
@@ -701,13 +870,23 @@ fn main() {
         add_tray(main, icon, false);
 
         let _ = RegisterHotKey(main, HK_WIDGET, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'E' as u32);
+        app.sync_now_key();
+        app.sync_lock();
         if app.d.s.hide_osd {
             app.set_hotkeys(true);
             src_misc::quiet_banners(true);
         }
+        src_misc::hide_flyout(app.d.s.hide_osd);
         let _ = AddClipboardFormatListener(main);
         let _ = WTSRegisterSessionNotification(main, NOTIFY_FOR_THIS_SESSION);
         let _ = RegisterPowerSettingNotification(HANDLE(main.0), &windows::Win32::System::SystemServices::GUID_BATTERY_PERCENTAGE_REMAINING, REGISTER_NOTIFICATION_FLAGS(0));
+        let _ = RegisterPowerSettingNotification(HANDLE(main.0), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, REGISTER_NOTIFICATION_FLAGS(0))
+            .map_err(|e| logm(&format!("music lock: no screen notifications: {e:?}")));
+        // PCs with modern standby only tell windows about sleep when asked
+        let _ = windows::Win32::System::Power::RegisterSuspendResumeNotification(HANDLE(main.0), REGISTER_NOTIFICATION_FLAGS(0))
+            .map_err(|e| logm(&format!("music lock: no sleep notifications: {e:?}")));
+        // a hung view must not be swapped for a ghost window that can be closed
+        DisableProcessWindowsGhosting();
 
         let widget_open = app.d.s.widget_open;
         APP.with(|c| *c.borrow_mut() = Some(app));
@@ -752,5 +931,8 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // free the renderer here: left to process exit, its worker threads are already gone and it crashes (0xc000000d)
+        let app = APP.with(|c| c.borrow_mut().take());
+        drop(app);
     }
 }

@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -114,6 +115,7 @@ pub struct Gfx {
     pub factory: ID2D1Factory1,
     pub dc: ID2D1DeviceContext,
     dc5: Option<ID2D1DeviceContext5>,
+    dxgi: IDXGIDevice,
     dw: IDWriteFactory,
     wic: IWICImagingFactory,
     brush: ID2D1SolidColorBrush,
@@ -127,9 +129,16 @@ pub struct Gfx {
 
 impl Gfx {
     pub fn new() -> Result<Gfx> {
+        Self::with_driver(D3D_DRIVER_TYPE_WARP)
+    }
+    /// On the graphics card: only for the full-screen music view, and only while it is open.
+    pub fn new_hw() -> Result<Gfx> {
+        Self::with_driver(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| Self::new())
+    }
+    fn with_driver(driver: D3D_DRIVER_TYPE) -> Result<Gfx> {
         unsafe {
             let mut device: Option<ID3D11Device> = None;
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
+            D3D11CreateDevice(None, driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
             let device = device.ok_or(Error::from(E_FAIL))?;
             let dxgi: IDXGIDevice = device.cast()?;
             let opts = D2D1_FACTORY_OPTIONS::default();
@@ -160,6 +169,7 @@ impl Gfx {
                 factory,
                 dc,
                 dc5,
+                dxgi,
                 dw,
                 wic,
                 brush,
@@ -358,8 +368,12 @@ impl Gfx {
 
     /// Clip everything until pop_layer() to a geometry, with an overall opacity.
     pub fn push_layer(&self, g: Option<&ID2D1Geometry>, opacity: f32) {
+        self.push_layer_in(R::new(-1e6, -1e6, 2e6, 2e6), g, opacity)
+    }
+    /// the same for a known area: on a big surface an unbounded layer costs a whole screen of pixels
+    pub fn push_layer_in(&self, r: R, g: Option<&ID2D1Geometry>, opacity: f32) {
         let p = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+            contentBounds: r.d2(),
             geometricMask: ManuallyDrop::new(g.cloned()),
             maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             maskTransform: Matrix3x2::identity(),
@@ -498,12 +512,44 @@ impl Gfx {
             let frame = dec.GetFrame(0).ok()?;
             let conv = self.wic.CreateFormatConverter().ok()?;
             conv.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+            self.art_from(&conv.cast().ok()?)
+        }
+    }
+    /// like load_art, without the logo strip Spotify puts under its covers
+    pub fn load_cover(&self, bytes: &[u8]) -> Option<Art> {
+        self.art_from(&self.cover_source(bytes)?)
+    }
+    fn cover_source(&self, bytes: &[u8]) -> Option<IWICBitmapSource> {
+        unsafe {
+            let stream = self.wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let dec = self.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad).ok()?;
+            let conv = self.wic.CreateFormatConverter().ok()?;
+            conv.Initialize(&dec.GetFrame(0).ok()?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+            // a copy in memory, so the bytes can go
+            let bmp = self.wic.CreateBitmapFromSource(&conv, WICBitmapCacheOnLoad).ok()?;
+            let (mut w, mut h) = (0u32, 0u32);
+            bmp.GetSize(&mut w, &mut h).ok()?;
+            if (w, h) == (300, 300) {
+                let mut px = vec![0u8; 300 * 300 * 4];
+                bmp.CopyPixels(std::ptr::null(), 300 * 4, &mut px).ok()?;
+                if spotify_frame(&px) {
+                    let clip = self.wic.CreateBitmapClipper().ok()?;
+                    clip.Initialize(&bmp, &WICRect { X: 33, Y: 0, Width: 234, Height: 234 }).ok()?;
+                    return clip.cast().ok();
+                }
+            }
+            bmp.cast().ok()
+        }
+    }
+    fn art_from(&self, conv: &IWICBitmapSource) -> Option<Art> {
+        unsafe {
             let (mut w, mut h) = (0u32, 0u32);
             conv.GetSize(&mut w, &mut h).ok()?;
             if w == 0 || h == 0 {
                 return None;
             }
-            let bmp = self.dc.CreateBitmapFromWicBitmap(&conv, None).ok()?;
+            let bmp = self.dc.CreateBitmapFromWicBitmap(conv, None).ok()?;
             // tiny copy: blurred background (upscaled) + accent colour
             let n = 6u32;
             let sc = self.wic.CreateBitmapScaler().ok()?;
@@ -511,12 +557,60 @@ impl Gfx {
             let side = w.min(h);
             let clip = self.wic.CreateBitmapClipper().ok()?;
             let rc = WICRect { X: ((w - side) / 2) as i32, Y: ((h - side) / 2) as i32, Width: side as i32, Height: side as i32 };
-            clip.Initialize(&conv, &rc).ok()?;
+            clip.Initialize(conv, &rc).ok()?;
             sc.Initialize(&clip, n, n, WICBitmapInterpolationModeFant).ok()?;
             let mut px = vec![0u8; (n * n * 4) as usize];
             sc.CopyPixels(std::ptr::null(), n * 4, &mut px).ok()?;
             let small = self.dc.CreateBitmapFromWicBitmap(&sc, None).ok()?;
             Some(Art { bmp: bmp.into(), small: small.into(), w: w as f32, h: h as f32, accent: accent(&px) })
+        }
+    }
+    /// A small, blurred, slightly more colourful copy of the art: stretched over the screen it is the backdrop.
+    pub fn load_blur(&self, bytes: &[u8]) -> Option<ID2D1Bitmap> {
+        const N: usize = 64;
+        unsafe {
+            let conv = self.cover_source(bytes)?;
+            let (mut w, mut h) = (0u32, 0u32);
+            conv.GetSize(&mut w, &mut h).ok()?;
+            let side = w.min(h);
+            if side == 0 {
+                return None;
+            }
+            let clip = self.wic.CreateBitmapClipper().ok()?;
+            clip.Initialize(&conv, &WICRect { X: ((w - side) / 2) as i32, Y: ((h - side) / 2) as i32, Width: side as i32, Height: side as i32 }).ok()?;
+            let sc = self.wic.CreateBitmapScaler().ok()?;
+            sc.Initialize(&clip, N as u32, N as u32, WICBitmapInterpolationModeFant).ok()?;
+            let mut px = vec![0u8; N * N * 4];
+            sc.CopyPixels(std::ptr::null(), (N * 4) as u32, &mut px).ok()?;
+            let mut a: Vec<f32> = px.iter().map(|v| *v as f32).collect();
+            // two box blurs in each direction are close to a gaussian
+            for _ in 0..2 {
+                for (step, line) in [(1usize, N), (N, 1usize)] {
+                    let src = a.clone();
+                    for l in 0..N {
+                        for i in 0..N {
+                            for c in 0..4 {
+                                let mut sum = 0.0;
+                                for k in -3i32..=3 {
+                                    let j = (i as i32 + k).clamp(0, N as i32 - 1) as usize;
+                                    sum += src[(l * line + j * step) * 4 + c];
+                                }
+                                a[(l * line + i * step) * 4 + c] = sum / 7.0;
+                            }
+                        }
+                    }
+                }
+            }
+            for p in a.chunks_mut(4) {
+                let grey = p[0] * 0.11 + p[1] * 0.59 + p[2] * 0.30;
+                for v in &mut p[..3] {
+                    *v = (grey + (*v - grey) * 1.3).clamp(0.0, 255.0);
+                }
+                p[3] = 255.0;
+            }
+            let out: Vec<u8> = a.iter().map(|v| v.round() as u8).collect();
+            let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: ManuallyDrop::new(None) };
+            self.dc.CreateBitmap(D2D_SIZE_U { width: N as u32, height: N as u32 }, Some(out.as_ptr() as *const _), (N * 4) as u32, &props).ok().map(|b| b.into())
         }
     }
     /// draw a bitmap scaled to cover r, clipped to rounded corners
@@ -534,6 +628,221 @@ impl Gfx {
         if g.is_some() {
             self.pop_layer();
         }
+    }
+}
+
+// ---------- the full-screen music view ----------
+pub struct Face {
+    pub family: &'static str,
+    pub weight: i32,
+    pub italic: bool,
+    pub condensed: bool,
+}
+
+/// A see-through window surface on the graphics card (DirectComposition swap chain).
+pub struct Stage {
+    swap: IDXGISwapChain1,
+    pub surf: Surface,
+    _dev: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+}
+
+impl Gfx {
+    pub fn stage(&self, hwnd: HWND, w: u32, h: u32) -> Result<Stage> {
+        unsafe {
+            let factory: IDXGIFactory2 = self.dxgi.GetAdapter()?.GetParent()?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w.max(1),
+                Height: h.max(1),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let swap = factory.CreateSwapChainForComposition(&self.dxgi, &desc, None)?;
+            let dev: IDCompositionDevice = DCompositionCreateDevice(&self.dxgi)?;
+            let target = dev.CreateTargetForHwnd(hwnd, true)?;
+            let visual = dev.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            dev.Commit()?;
+            let back: IDXGISurface = swap.GetBuffer(0)?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let bmp = self.dc.CreateBitmapFromDxgiSurface(&back, Some(&props))?;
+            Ok(Stage { swap, surf: Surface { bmp, w, h }, _dev: dev, _target: target, _visual: visual })
+        }
+    }
+    /// ends a frame that was drawn into a plain surface
+    pub fn end(&self) {
+        unsafe {
+            if self.dc.EndDraw(None, None).is_err() {
+                *self.broken.borrow_mut() = true;
+            }
+            self.dc.SetTarget(None);
+        }
+    }
+    pub fn end_stage(&self, st: &Stage) {
+        self.end();
+        if unsafe { st.swap.Present(1, DXGI_PRESENT(0)) }.is_err() {
+            *self.broken.borrow_mut() = true;
+        }
+    }
+
+    pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, c: C, w: f32) {
+        unsafe { self.dc.DrawLine(D2D_POINT_2F { x: x1, y: y1 }, D2D_POINT_2F { x: x2, y: y2 }, self.b(c), w, None) }
+    }
+    /// a bitmap of size w x h centred on (cx, cy) and turned around its vertical axis, with perspective
+    pub fn image_3d(&self, bmp: &ID2D1Bitmap, w: f32, h: f32, cx: f32, cy: f32, deg: f32, opacity: f32) {
+        const DIST: f32 = 1300.0;
+        let (s, c) = deg.to_radians().sin_cos();
+        let k = s / DIST;
+        let m: [f32; 16] = [c + cx * k, cy * k, 0.0, k, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, cx, cy, 0.0, 1.0];
+        let r = R::new(-w / 2.0, -h / 2.0, w, h).d2();
+        unsafe {
+            let m: D2D_MATRIX_4X4_F = std::mem::transmute(m);
+            self.dc.DrawBitmap(bmp, Some(&r), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, Some(&m));
+        }
+    }
+
+    /// one word in a display face; returns the layout and its width
+    pub fn word(&self, s: &str, face: &Face, size: f32) -> Option<(IDWriteTextLayout, f32)> {
+        let txt: Vec<u16> = s.encode_utf16().collect();
+        let (fam, loc) = (wide(face.family), wide("en-us"));
+        unsafe {
+            let style = if face.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
+            let stretch = if face.condensed { DWRITE_FONT_STRETCH_CONDENSED } else { DWRITE_FONT_STRETCH_NORMAL };
+            let fmt = self.dw.CreateTextFormat(PCWSTR(fam.as_ptr()), None, DWRITE_FONT_WEIGHT(face.weight), style, stretch, size, PCWSTR(loc.as_ptr())).ok()?;
+            let l = self.dw.CreateTextLayout(&txt, &fmt, 10000.0, size * 2.0).ok()?;
+            let _ = l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if crate::util::is_rtl(s) {
+                let _ = l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            }
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m).ok()?;
+            let w = m.widthIncludingTrailingWhitespace.max(1.0);
+            let _ = l.SetMaxWidth(w + 1.0);
+            Some((l, w))
+        }
+    }
+    pub fn draw_word(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: C) {
+        unsafe { self.dc.DrawTextLayout(D2D_POINT_2F { x, y }, l, self.b(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
+    }
+    /// the outline of a short text as a shape (baseline at y = 0) and its width
+    pub fn text_outline(&self, s: &str, family: &str, weight: i32, size: f32) -> Option<(ID2D1Geometry, f32)> {
+        unsafe {
+            let mut coll: Option<IDWriteFontCollection> = None;
+            self.dw.GetSystemFontCollection(&mut coll, false).ok()?;
+            let coll = coll?;
+            let (mut idx, mut exists) = (0u32, BOOL(0));
+            for name in [family, "Segoe UI"] {
+                let n = wide(name);
+                coll.FindFamilyName(PCWSTR(n.as_ptr()), &mut idx, &mut exists).ok()?;
+                if exists.as_bool() {
+                    break;
+                }
+            }
+            if !exists.as_bool() {
+                return None;
+            }
+            let face = coll.GetFontFamily(idx).ok()?.GetFirstMatchingFont(DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).ok()?.CreateFontFace().ok()?;
+            let cps: Vec<u32> = s.chars().map(|c| c as u32).collect();
+            let n = cps.len();
+            if n == 0 {
+                return None;
+            }
+            let mut gi = vec![0u16; n];
+            face.GetGlyphIndices(cps.as_ptr(), n as u32, gi.as_mut_ptr()).ok()?;
+            let mut gm = vec![DWRITE_GLYPH_METRICS::default(); n];
+            face.GetDesignGlyphMetrics(gi.as_ptr(), n as u32, gm.as_mut_ptr(), false).ok()?;
+            let mut fm = DWRITE_FONT_METRICS::default();
+            face.GetMetrics(&mut fm);
+            let w = gm.iter().map(|m| m.advanceWidth as f32).sum::<f32>() * size / fm.designUnitsPerEm.max(1) as f32;
+            let path = self.factory.CreatePathGeometry().ok()?;
+            let sink = path.Open().ok()?;
+            face.GetGlyphRunOutline(size, gi.as_ptr(), None, None, n as u32, false, false, &sink).ok()?;
+            sink.Close().ok()?;
+            // glyphs are built from overlapping parts: merge them, or the seams show in the outline
+            let merged = self.factory.CreatePathGeometry().ok()?;
+            let sink = merged.Open().ok()?;
+            path.Outline(None, 0.1, &sink).ok()?;
+            sink.Close().ok()?;
+            Some((merged.cast().ok()?, w))
+        }
+    }
+
+    /// writes a surface to a PNG file (the --np-shot test)
+    pub fn save_png(&self, s: &Surface, path: &str) -> Result<()> {
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let cpu = self.dc.CreateBitmap(D2D_SIZE_U { width: s.w, height: s.h }, None, 0, &props)?;
+            cpu.CopyFromBitmap(None, &s.bmp, None)?;
+            let map = cpu.Map(D2D1_MAP_OPTIONS_READ)?;
+            let mut px = Vec::with_capacity((s.w * s.h * 4) as usize);
+            for y in 0..s.h {
+                px.extend_from_slice(std::slice::from_raw_parts(map.bits.add((y * map.pitch) as usize), (s.w * 4) as usize));
+            }
+            cpu.Unmap()?;
+            for p in px.chunks_mut(4) {
+                p[3] = 255;
+            }
+            let file = wide(path);
+            let stream = self.wic.CreateStream()?;
+            stream.InitializeFromFilename(PCWSTR(file.as_ptr()), GENERIC_WRITE.0)?;
+            let enc = self.wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+            enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+            let mut frame: Option<IWICBitmapFrameEncode> = None;
+            enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+            let frame = frame.ok_or(Error::from(E_FAIL))?;
+            frame.Initialize(None)?;
+            frame.SetSize(s.w, s.h)?;
+            let mut fmt = GUID_WICPixelFormat32bppBGRA;
+            frame.SetPixelFormat(&mut fmt)?;
+            frame.WritePixels(s.h, s.w * 4, &px)?;
+            frame.Commit()?;
+            enc.Commit()
+        }
+    }
+}
+
+/// Spotify hands Windows a 300 x 300 picture: the cover (234 x 234) at the top, plain bars left and right, its logo below.
+fn spotify_frame(px: &[u8]) -> bool {
+    let at = |x: usize, y: usize| &px[(y * 300 + x) * 4..(y * 300 + x) * 4 + 4];
+    let bar = at(2, 2);
+    let plain = |x: usize, y: usize| at(x, y).iter().zip(bar).all(|(a, b)| a.abs_diff(*b) <= 6);
+    let bars = (0..300).step_by(3).all(|y| [2, 12, 22, 30, 270, 280, 290, 297].iter().all(|x| plain(*x, y)));
+    let differs = |ys: std::ops::Range<usize>| ys.step_by(3).any(|y| (40..260).step_by(3).any(|x| !plain(x, y)));
+    bars && differs(0..230) && differs(240..295)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spotify_covers_are_recognised() {
+        let pic = |f: &dyn Fn(usize, usize) -> u8| (0..300 * 300).flat_map(|i| [f(i % 300, i / 300); 4]).collect::<Vec<u8>>();
+        let cover = |x: usize, y: usize| (33..267).contains(&x) && y < 234;
+        let logo = |x: usize, y: usize| (60..240).contains(&x) && (245..290).contains(&y);
+        assert!(spotify_frame(&pic(&|x, y| if cover(x, y) { 90 } else if logo(x, y) { 200 } else { 0 })));
+        assert!(!spotify_frame(&pic(&|x, y| ((x + y) % 251) as u8))); // an ordinary cover
+        assert!(!spotify_frame(&pic(&|x, y| if cover(x, y) { 90 } else { 0 }))); // no logo
+        assert!(!spotify_frame(&pic(&|_, _| 0)));
     }
 }
 

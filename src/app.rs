@@ -34,6 +34,8 @@ pub const HK_VUP: i32 = 1;
 pub const HK_VDOWN: i32 = 2;
 pub const HK_VMUTE: i32 = 3;
 pub const HK_WIDGET: i32 = 10;
+pub const HK_NOW: i32 = 11;
+pub const HK_LOCK: i32 = 12;
 
 const M_WIDGET: u32 = 100;
 const M_LOGIN: u32 = 101;
@@ -57,6 +59,7 @@ const M_STEALTH: u32 = 109;
 const M_FLICK: u32 = 180;
 const M_KNOCK: u32 = 181;
 const M_SETTINGS: u32 = 182;
+const M_NOW: u32 = 183;
 /// small "hi" messages the island drops in now and then
 const CHECKINS: [&str; 10] = [
     "Hi 👋",
@@ -116,41 +119,26 @@ pub struct App {
     wheel_acc: i32,
     hotkeys: bool,
     pub tray_icon: HICON,
+    pub np: Option<crate::nowplaying::NowPlaying>,
+    hist: crate::nowplaying::History,
+    lyrics: Option<(String, Option<crate::lyrics::Lines>)>,
+    np_hk: bool,
+    lock_hk: bool,
+    covers: Vec<HWND>,              // black windows on the other screens while locked
+    locking: Option<(Instant, bool)>, // a real lock was asked for
+    lock_at: Option<Instant>,         // the same, once the fade to black is done
+    pin_fails: u32,
+    power_off: bool,     // asleep, or the screen is off
+    power_back: Instant, // when to take Win+L again after that
+    slept: bool,         // the view stands in for the lock while the PC sleeps
+    wake_grace: Instant, // time for the view to get the keyboard back after waking
+    win_locked: bool,    // Windows' own lock screen is up
 }
 
 impl App {
     pub fn new(main: HWND, rx: Receiver<Ev>, g: Gfx) -> App {
         let s = settings::load();
-        let mut d = Data {
-            s,
-            lang: "en".into(),
-            locale: vec![],
-            media: MediaInfo::default(),
-            art: None,
-            ov: None,
-            mic: None,
-            muted: false,
-            deaf: false,
-            cam: None,
-            screen: None,
-            timer: None,
-            sw: Stopwatch::default(),
-            dl: None,
-            wifi: None,
-            online: None,
-            bt: vec![],
-            stats: None,
-            weather: None,
-            bat: None,
-            hw: Hw::default(),
-            fullscreen: false,
-            vol: None,
-            claude: vec![],
-            claude_sel: None,
-            chat: vec![],
-            chat_sid: String::new(),
-            chat_title: String::new(),
-        };
+        let mut d = Data::new(s);
         apply_lang(&mut d);
         let mut a = App {
             d,
@@ -174,6 +162,20 @@ impl App {
             hotkeys: false,
             tray_icon: HICON::default(),
             settings_win: None,
+            np: None,
+            hist: crate::nowplaying::History::load(),
+            lyrics: None,
+            np_hk: false,
+            lock_hk: false,
+            covers: vec![],
+            locking: None,
+            lock_at: None,
+            pin_fails: 0,
+            power_off: false,
+            power_back: Instant::now(),
+            slept: false,
+            wake_grace: Instant::now(),
+            win_locked: false,
         };
         a.d.vol = a.audio.as_ref().and_then(|x| x.state());
         a.read_battery(false);
@@ -182,6 +184,12 @@ impl App {
 
     // ---------- windows ----------
     pub fn rebuild_islands(&mut self) {
+        // its size no longer fits the screen; as a lock screen it must not just vanish
+        if self.is_locked() {
+            self.real_lock("key, button or system");
+        } else {
+            self.drop_now();
+        }
         for i in self.islands.drain(..) {
             unsafe {
                 let _ = DestroyWindow(i.hwnd);
@@ -269,7 +277,8 @@ impl App {
     }
 
     fn apply_fs(&mut self) {
-        let hide = self.d.s.hide_fs && self.d.fullscreen;
+        // the music view covers the screen and has its own controls
+        let hide = self.np.is_some() || (self.d.s.hide_fs && self.d.fullscreen);
         for i in &mut self.islands {
             if hide != i.hidden {
                 i.hidden = hide;
@@ -302,9 +311,474 @@ impl App {
             HK_VDOWN => self.vol_step(-2),
             HK_VMUTE => self.vol_step(0),
             HK_WIDGET => self.toggle_widget(),
+            HK_NOW => self.toggle_now(),
+            HK_LOCK if crate::lock::asked() => self.music_lock(),
             _ => {}
         }
     }
+
+    // ---------- the full-screen music view ----------
+    /// (un)registers its shortcut to match the settings; false when another program already owns the keys
+    pub fn sync_now_key(&mut self) -> bool {
+        unsafe {
+            if self.np_hk {
+                let _ = UnregisterHotKey(self.main, HK_NOW);
+                self.np_hk = false;
+            }
+            if !self.d.s.np_on {
+                return true;
+            }
+            self.np_hk = RegisterHotKey(self.main, HK_NOW, HOT_KEY_MODIFIERS(self.d.s.np_mods) | MOD_NOREPEAT, self.d.s.np_vk).is_ok();
+        }
+        if !self.np_hk {
+            logm(&format!("music view: {} is taken by another program", settings::key_name(self.d.s.np_mods, self.d.s.np_vk)));
+        }
+        self.np_hk
+    }
+    /// a key press in the settings window while it waits for a new shortcut; true = used up
+    pub fn capture_key(&mut self, vk: u32) -> bool {
+        if !self.settings_win.as_ref().map(|s| s.capture).unwrap_or(false) {
+            return false;
+        }
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        let mods = [(VK_MENU, 1), (VK_CONTROL, 2), (VK_SHIFT, 4), (VK_LWIN, 8), (VK_RWIN, 8)].iter().fold(0, |m, (k, b)| if down(*k) { m | b } else { m });
+        // a modifier on its own: keep waiting
+        if [0x10, 0x11, 0x12, 0x5B, 0x5C].contains(&vk) || (0xA0..=0xA5).contains(&vk) {
+            return true;
+        }
+        if vk == VK_ESCAPE.0 as u32 {
+            self.end_capture(String::new());
+            return true;
+        }
+        if !settings::key_ok(mods, vk) {
+            self.set_note("Use Ctrl, Alt or Win with a key, or an F key", true);
+            return true;
+        }
+        let old = (self.d.s.np_mods, self.d.s.np_vk);
+        (self.d.s.np_mods, self.d.s.np_vk) = (mods, vk);
+        if self.sync_now_key() {
+            settings::save(&self.d.s);
+            self.end_capture(String::new());
+        } else {
+            let n = format!("{} is used by another program", settings::key_name(mods, vk));
+            (self.d.s.np_mods, self.d.s.np_vk) = old;
+            self.end_capture(n);
+        }
+        true
+    }
+    fn lock_note(&mut self, n: &str) {
+        if let Some(sw) = &mut self.settings_win {
+            sw.lock_note = n.into();
+            sw.dirty = true;
+        }
+        self.pump();
+    }
+    fn set_note(&mut self, n: &str, capture: bool) {
+        if let Some(sw) = &mut self.settings_win {
+            sw.note = n.into();
+            sw.capture = capture;
+            sw.dirty = true;
+        }
+        self.pump();
+    }
+    pub fn end_capture(&mut self, note: String) {
+        if self.settings_win.as_ref().map(|s| s.capture).unwrap_or(false) {
+            self.sync_now_key();
+            self.set_note(&note, false);
+        }
+    }
+    // ---------- as the lock screen (Win+L) ----------
+    fn is_locked(&self) -> bool {
+        self.np.as_ref().map(|n| n.locked).unwrap_or(false)
+    }
+    /// makes Win+L ours or gives it back, to match the settings
+    pub fn sync_lock(&mut self) {
+        let on = self.d.s.np_on && self.d.s.np_lock;
+        unsafe {
+            if self.lock_hk {
+                let _ = UnregisterHotKey(self.main, HK_LOCK);
+                self.lock_hk = false;
+            }
+            if !on || !crate::lock::set_policy(true) {
+                crate::lock::watch_keys(None, Some(false));
+                if self.d.s.np_lock {
+                    crate::lock::set_policy(false);
+                }
+                return;
+            }
+            crate::lock::start_guard();
+            self.lock_hk = RegisterHotKey(self.main, HK_LOCK, MOD_WIN | MOD_NOREPEAT, crate::lock::FILLER as u32).is_ok();
+            crate::lock::BY_HOTKEY.store(self.lock_hk, std::sync::atomic::Ordering::SeqCst);
+        }
+        logm(&format!("music lock: on (hotkey: {})", self.lock_hk));
+        crate::lock::watch_keys(None, Some(true));
+    }
+    pub fn lock_key(&mut self, what: usize, show: bool) {
+        match what {
+            1 => self.music_lock(),
+            3 => {
+                if let Some(np) = self.np.as_mut().filter(|n| n.locked && n.pin_open != show) {
+                    np.pin_show(show);
+                }
+            }
+            _ => self.leave_lock(),
+        }
+    }
+    /// typed into the view while it is the lock screen; true = used up
+    pub fn lock_char(&mut self, c: u16) -> bool {
+        let Some(np) = self.np.as_mut().filter(|n| n.locked) else { return false };
+        if let Some(pw) = np.pin_char(c) {
+            crate::util::spawn("sign-in", move || post(Ev::SignIn(crate::signin::check(pw))));
+        }
+        true
+    }
+    pub fn lock_typing(&self) -> bool {
+        self.np.as_ref().is_some_and(|n| n.locked && n.pin_open)
+    }
+    pub fn is_locked_view(&self) -> bool {
+        self.is_locked()
+    }
+    fn sign_in(&mut self, a: crate::signin::Answer) {
+        use crate::signin::Answer;
+        // a real lock that is already on its way wins
+        if !self.is_locked() || self.locking.is_some() || self.lock_at.is_some() {
+            return;
+        }
+        if let Answer::Windows(code) = a {
+            logm(&format!("music lock: Windows wants its own screen (error {code})"));
+            return self.fade_lock();
+        }
+        if a == Answer::Right {
+            self.pin_fails = 0;
+            logm("music lock: unlocked");
+            if let Some(np) = &mut self.np {
+                np.unlock();
+            }
+            self.end_lock();
+            return;
+        }
+        self.pin_fails += 1;
+        logm(&format!("music lock: wrong password ({})", self.pin_fails));
+        if self.pin_fails >= crate::signin::TRIES {
+            return self.fade_lock();
+        }
+        let left = crate::signin::TRIES - self.pin_fails;
+        if let Some(np) = &mut self.np {
+            np.pin_wrong(left);
+        }
+    }
+    /// a click or key that means "let me in": the password box
+    pub fn leave_lock(&mut self) {
+        match &mut self.np {
+            Some(np) if np.locked => {
+                let on = !np.pin_open;
+                np.pin_show(on);
+            }
+            _ => {}
+        }
+    }
+    /// the real lock, after a short fade to black (Windows' own switch is abrupt)
+    fn fade_lock(&mut self) {
+        if let (Some(np), None) = (&mut self.np, self.lock_at) {
+            np.leaving = true;
+            self.lock_at = Some(Instant::now() + Duration::from_millis(200));
+        }
+    }
+    /// the view no longer stands in for a lock
+    fn end_lock(&mut self) {
+        crate::lock::watch_keys(Some(false), None);
+        crate::lock::mark(false);
+        crate::lock::box_open(false);
+        for c in self.covers.drain(..) {
+            unsafe {
+                let _ = DestroyWindow(c);
+            }
+        }
+    }
+    /// Win+L: the view covers every screen. A second Win+L locks for real.
+    pub fn music_lock(&mut self) {
+        if self.is_locked() {
+            return self.real_lock("key, button or system");
+        }
+        self.drop_now();
+        self.close_settings();
+        crate::reply::close(); // a text box that stays above everything
+        self.open_now(true);
+        if let (true, Some(np)) = (self.is_locked(), &self.np) {
+            crate::lock::view_window(np.hwnd);
+            crate::lock::box_open(false);
+            crate::lock::mark(true);
+            crate::lock::resync();
+            crate::lock::watch_keys(Some(true), None);
+        } else {
+            logm("music lock: no view, locking directly");
+            self.real_lock("key, button or system");
+        }
+    }
+    /// The view stays up until Windows reports the lock, so the desktop never shows in between.
+    pub fn real_lock(&mut self, why: &str) {
+        if self.locking.is_none() {
+            self.locking = Some((Instant::now(), false));
+            logm(&format!("music lock: locking ({why})"));
+            crate::lock::lock_now(false);
+            if crate::lock::dry() {
+                self.session_locked();
+            }
+        }
+    }
+    /// Windows is locked now (by us or by anything else)
+    pub fn session_locked(&mut self) {
+        self.locking = None;
+        self.lock_at = None;
+        self.pin_fails = 0;
+        crate::lock::confirmed();
+        crate::lock::resync();
+        if self.is_locked() {
+            self.drop_now();
+        }
+        self.sync_policy();
+    }
+    pub fn windows_locked(&mut self, on: bool) {
+        self.win_locked = on;
+    }
+    /// The policy that gives us Win+L also stops Windows from locking by itself. So it is only on while it is needed:
+    /// not while the screen is off, and not while an administrator's window is in front. While the view is the lock
+    /// screen it stays on, or Windows would put its own on top after sleep.
+    fn sync_policy(&self) {
+        if self.d.s.np_on && self.d.s.np_lock && self.locking.is_none() && crate::lock::can_write() {
+            crate::lock::set_policy(self.is_locked() || !self.power_off && Instant::now() >= self.power_back && !crate::lock::admin_in_front());
+        }
+    }
+    /// going to sleep or the screen going dark / coming back
+    pub fn power(&mut self, off: bool) {
+        if off == self.power_off {
+            return;
+        }
+        self.power_off = off;
+        logm(&format!("music lock: screen {}", if off { "off or going to sleep" } else { "back on" }));
+        if !off {
+            // time for Windows to ask for the password on waking, if it wants to
+            self.power_back = Instant::now() + Duration::from_secs(10);
+        } else if self.is_locked() && !self.slept {
+            self.real_lock("screen off"); // left alone: make it a true lock
+        } else {
+            self.sync_policy();
+        }
+    }
+    /// The PC goes to sleep: it wakes up at the view, as after Win+L.
+    pub fn suspend(&mut self) {
+        let ours = self.d.s.np_on && self.d.s.np_lock && !self.win_locked && self.locking.is_none() && crate::lock::can_write();
+        self.slept |= ours; // before power(), which locks for real when the view is up
+        self.power(true);
+        if ours && !self.is_locked() {
+            logm("music lock: going to sleep");
+            self.music_lock();
+        }
+        self.sync_policy();
+    }
+    /// someone is back at the PC: from here on the view has to have the keyboard again
+    pub fn woke(&mut self) {
+        if std::mem::take(&mut self.slept) {
+            self.wake_grace = Instant::now() + Duration::from_secs(2);
+            if let Some(np) = self.np.as_mut().filter(|n| n.locked) {
+                np.had_focus = false;
+            }
+        }
+    }
+    pub fn display_changed(&mut self) {
+        // another screen may show the desktop
+        if self.is_locked() {
+            self.real_lock("screens changed");
+        }
+    }
+    /// every 3 s
+    fn check_lock(&mut self) {
+        if let Some((t, hard)) = self.locking {
+            if t.elapsed() > Duration::from_millis(2500) {
+                logm("music lock: Windows has not locked yet, trying again");
+                self.locking = Some((Instant::now(), !hard));
+                crate::lock::lock_now(!hard);
+            }
+        }
+        if let (true, Some(np)) = (self.is_locked(), &self.np) {
+            unsafe {
+                for h in self.covers.iter().chain([&np.hwnd]) {
+                    let _ = SetWindowPos(*h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+
+    pub fn toggle_now(&mut self) {
+        if self.is_locked() {
+            return self.real_lock("key, button or system");
+        }
+        if let Some(np) = &mut self.np {
+            if np.is_closing() { np.reopen() } else { np.close() }
+            return;
+        }
+        if self.d.s.np_on {
+            self.open_now(false);
+        }
+    }
+    fn open_now(&mut self, locked: bool) {
+        unsafe {
+            let prev = GetForegroundWindow();
+            let mut p = POINT::default();
+            if !locked {
+                // the lock screen is always on the main screen, which has (0, 0)
+                let _ = GetCursorPos(&mut p);
+            }
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool() {
+                return;
+            }
+            let r = mi.rcMonitor;
+            let Some(h) = crate::create_now_window(r) else {
+                logm(&format!("music view: window failed: {}", last_err()));
+                return;
+            };
+            let np = Gfx::new_hw().ok().and_then(|g| crate::nowplaying::NowPlaying::new(h, r, g, false));
+            let Some(mut np) = np else {
+                let _ = DestroyWindow(h);
+                return;
+            };
+            np.prev_fg = prev;
+            np.locked = locked;
+            np.render(&self.d, &self.hist, None);
+            self.np = Some(np);
+            self.apply_fs();
+            let _ = SetWindowPos(h, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
+            let _ = SetForegroundWindow(h);
+            if locked {
+                let mons: Vec<RECT> = self.islands.iter().map(|i| i.mon).filter(|m| *m != r).collect();
+                for m in mons {
+                    if let Some(c) = crate::create_cover_window() {
+                        let _ = SetWindowPos(c, HWND_TOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                        self.covers.push(c);
+                    }
+                }
+            }
+        }
+    }
+    fn drop_now(&mut self) {
+        let Some(np) = self.np.take() else { return };
+        if np.locked {
+            self.end_lock();
+        }
+        let (h, prev) = (np.hwnd, np.prev_fg);
+        drop(np);
+        unsafe {
+            // hand the focus back to whatever was in front, unless the user already went elsewhere
+            if GetForegroundWindow() == h && IsWindow(prev).as_bool() {
+                let _ = SetForegroundWindow(prev);
+            }
+            let _ = DestroyWindow(h);
+        }
+        self.apply_fs();
+    }
+    fn pump_now(&mut self) -> bool {
+        if self.lock_at.is_some_and(|t| Instant::now() >= t) {
+            self.lock_at = None;
+            self.real_lock("left the view");
+        }
+        if self.is_locked() {
+            // nothing has the focus while the PC sleeps
+            let quiet = self.slept || Instant::now() < self.wake_grace;
+            let Some(np) = &mut self.np else { return false };
+            crate::lock::box_open(np.pin_open);
+            let front = unsafe { GetForegroundWindow() } == np.hwnd;
+            if front && !np.had_focus {
+                logm(&format!("music lock: view has the keyboard after {:.2} s", np.age()));
+            }
+            np.had_focus |= front;
+            if !front && !np.had_focus {
+                // the window that was in front can still be holding on: ask again until the time is up
+                let _ = unsafe { SetForegroundWindow(np.hwnd) };
+            }
+            // something got in front, or the view can't be drawn: that ends in the real lock, never at the desktop
+            if (!front && !quiet && (np.had_focus || np.age() > 0.8)) || np.broken() {
+                let mut c = [0u16; 64];
+                unsafe { GetClassNameW(GetForegroundWindow(), &mut c) };
+                let had = np.had_focus;
+                self.real_lock(&format!("{} '{}'", if had { "focus went to" } else { "never got the focus from" }, from_wide(&c)));
+            }
+        }
+        let Some(np) = &mut self.np else { return false };
+        if np.locked && np.broken() {
+            return true;
+        }
+        if !np.locked { unsafe {
+            // another window came to the front on this screen: get out of its way
+            let fg = GetForegroundWindow();
+            if fg == np.hwnd {
+                np.had_focus = true;
+            } else if np.had_focus && !fg.0.is_null() && !np.is_closing() && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(np.hwnd, MONITOR_DEFAULTTONEAREST) {
+                np.close();
+            }
+        } }
+        let key = format!("{}|{}", self.d.media.title, self.d.media.artist);
+        // the length follows the title a moment later, and the lyrics are matched by it
+        let ready = np.song_age() > 0.7 && (self.d.media.dur > 0.0 || np.song_age() > 2.0);
+        if self.d.s.np_lyrics && self.d.media.active && !self.d.media.title.is_empty() && np.lyr_asked != key && ready {
+            np.lyr_asked = key.clone();
+            crate::lyrics::request(key.clone(), self.d.media.title.clone(), self.d.media.artist.clone(), self.d.media.dur);
+        }
+        let found = self.lyrics.as_ref().filter(|l| l.0 == key).map(|l| &l.1);
+        if matches!(found, Some(None)) {
+            np.say("No synced lyrics for this song");
+        }
+        np.render(&self.d, &self.hist, found.and_then(|l| l.as_ref()));
+        if np.closed() && !np.locked {
+            if np.broken() {
+                logm("music view: display device lost");
+            }
+            self.drop_now();
+            return false;
+        }
+        true
+    }
+    pub fn now_action(&mut self, a: crate::nowplaying::NAct, frac: f32) {
+        use crate::nowplaying::NAct;
+        if self.is_locked() {
+            match a {
+                NAct::OpenApp | NAct::Close => return self.leave_lock(),
+                NAct::WinLock => return self.fade_lock(),
+                NAct::Layout => return crate::signin::next_layout(),
+                _ => {}
+            }
+        }
+        match a {
+            NAct::Panel | NAct::WinLock | NAct::Layout => {}
+            NAct::Prev => self.island_action(Action::Prev, 0.0),
+            NAct::PlayPause => self.island_action(Action::PlayPause, 0.0),
+            NAct::Next => self.island_action(Action::Next, 0.0),
+            NAct::Seek => self.island_action(Action::Seek, frac),
+            NAct::Lyrics => {
+                self.d.s.np_lyrics = !self.d.s.np_lyrics;
+                settings::save(&self.d.s);
+            }
+            NAct::OpenApp => {
+                let id = self.d.media.app.clone();
+                self.drop_now();
+                open_media_app(&id);
+            }
+            NAct::Close => {
+                if let Some(np) = &mut self.np {
+                    np.close();
+                }
+            }
+        }
+    }
+    pub fn now_wheel(&mut self, delta: i32) {
+        self.wheel_acc += delta;
+        while self.wheel_acc.abs() >= 120 {
+            let up = self.wheel_acc > 0;
+            self.vol_step(if up { 2 } else { -2 });
+            self.wheel_acc -= if up { 120 } else { -120 };
+        }
+    }
+
     fn vol_step(&mut self, d: i32) {
         if let Some(a) = &self.audio {
             a.step(d);
@@ -345,6 +819,9 @@ impl App {
                 self.first_media = false;
                 let started = m.active && !self.d.media.active;
                 self.d.media = m;
+                if self.d.media.active {
+                    self.hist.touch(&self.d.media.title, &self.d.media.artist);
+                }
                 if started {
                     for i in &mut self.islands {
                         i.media_started();
@@ -358,6 +835,9 @@ impl App {
                 self.dirty_all();
             }
             Ev::MediaArt(b) => {
+                if let (Some(b), true) = (&b, self.d.media.active) {
+                    self.hist.art(b);
+                }
                 self.d.art = b.and_then(|b| self.g.load_art(&b));
                 self.dirty_all();
             }
@@ -389,6 +869,14 @@ impl App {
                     }
                 }
             }
+            Ev::SignIn(a) => self.sign_in(a),
+            Ev::LockSetup(ok) => {
+                self.d.s.np_lock = ok;
+                settings::save(&self.d.s);
+                self.sync_lock();
+                self.lock_note(if ok { "" } else { "Needs your OK in the Windows permission prompt" });
+            }
+            Ev::Lyrics(key, l) => self.lyrics = Some((key, l)),
             Ev::Bright(v) => self.show_ov(OvKind::Bright(v), 1800),
             Ev::LockKey { caps, num, changed_caps } => {
                 let k = if changed_caps { OvKind::Key { name: "caps", on: caps } } else { OvKind::Key { name: "num", on: num } };
@@ -949,7 +1437,7 @@ impl App {
     pub fn pump(&mut self) {
         let now = Instant::now();
         // start listening the moment music plays (not on the next 1 s tick), so the bars are in sync from the start
-        crate::src_viz::set_active(self.d.s.viz && self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
+        crate::src_viz::set_active(self.d.media.active && self.d.media.playing && (self.np.is_some() || self.d.s.viz && !(self.d.s.hide_fs && self.d.fullscreen)));
         let typing = crate::reply::is_open();
         for i in &mut self.islands {
             if i.hold != typing {
@@ -972,7 +1460,7 @@ impl App {
         }
         let mut cur = POINT::default();
         let have_cur = unsafe { GetCursorPos(&mut cur) }.is_ok();
-        let (mut fast, mut amb) = (false, false);
+        let (mut fast, mut amb) = (self.pump_now(), false);
         let mut next: Option<Instant> = None;
         let pin_forever = self.d.s.pin_open;
         for i in &mut self.islands {
@@ -1001,7 +1489,7 @@ impl App {
             if sw.dirty {
                 let s = &self.d.s;
                 let lang = if s.lang == "auto" { "Automatic".to_string() } else { crate::i18n::name(&s.lang) };
-                let v = crate::settings_ui::View { s, login: settings::autostart_enabled(), widget: self.widget.is_some(), lang };
+                let v = crate::settings_ui::View { s, login: settings::autostart_enabled(), widget: self.widget.is_some(), lang, capture: sw.capture, note: sw.note.clone(), lock_note: sw.lock_note.clone() };
                 sw.render(&self.g, &v);
             }
         }
@@ -1247,6 +1735,7 @@ impl App {
         }
     }
     pub fn close_settings(&mut self) {
+        self.end_capture(String::new());
         if let Some(sw) = self.settings_win.take() {
             unsafe {
                 let _ = DestroyWindow(sw.hwnd);
@@ -1272,7 +1761,7 @@ impl App {
                 let page = self.settings_win.as_ref().map(|s| s.page).unwrap_or(0);
                 let opt = {
                     let s = &self.d.s;
-                    let v = crate::settings_ui::View { s, login: false, widget: false, lang: String::new() };
+                    let v = crate::settings_ui::View { s, login: false, widget: false, lang: String::new(), capture: false, note: String::new(), lock_note: String::new() };
                     crate::settings_ui::rows(page, &v).get(i).filter(|r| r.enabled).map(|r| r.opt)
                 };
                 match opt {
@@ -1356,6 +1845,41 @@ impl App {
             DcTitle => s.dc_title = !s.dc_title,
             DcTimer => s.dc_timer = !s.dc_timer,
             DcIdle => s.dc_idle = !s.dc_idle,
+            NpOn => {
+                s.np_on = !s.np_on;
+                let on = s.np_on;
+                if !on {
+                    self.drop_now();
+                }
+                let ok = self.sync_now_key();
+                self.sync_lock();
+                self.set_note(if ok { "" } else { "Used by another program. Click to change it" }, false);
+            }
+            NpKey => {
+                // let go of the old keys, so pressing them again counts too
+                unsafe {
+                    let _ = UnregisterHotKey(self.main, HK_NOW);
+                }
+                self.np_hk = false;
+                self.set_note("", true);
+            }
+            NpLyrics => s.np_lyrics = !s.np_lyrics,
+            NpOpen => self.toggle_now(),
+            NpLock if s.np_lock => {
+                s.np_lock = false;
+                crate::lock::set_policy(false);
+                self.sync_lock();
+                self.lock_note("");
+            }
+            NpLock => {
+                if crate::lock::can_write() {
+                    s.np_lock = true;
+                    self.sync_lock();
+                } else {
+                    self.lock_note("Waiting for the Windows permission prompt\u{2026}");
+                    crate::util::spawn("lock-setup", || post(Ev::LockSetup(crate::lock::ask_setup())));
+                }
+            }
             OpenLog => {
                 let _ = std::process::Command::new("notepad.exe").arg(temp_dir().join("canopywin.log")).spawn();
             }
@@ -1376,9 +1900,10 @@ impl App {
         crate::src_flick::set_on(self.d.s.stealth && !(self.d.s.hide_fs && self.d.fullscreen), self.d.s.flick, self.d.s.knock, self.d.s.flick_sens);
     }
     pub fn tick(&mut self) {
+        self.sync_policy();
         self.checkin();
         self.sync_stealth();
-        crate::src_viz::set_active(self.d.s.viz && self.d.media.active && self.d.media.playing && !(self.d.s.hide_fs && self.d.fullscreen));
+        crate::src_viz::set_active(self.d.media.active && self.d.media.playing && (self.np.is_some() || self.d.s.viz && !(self.d.s.hide_fs && self.d.fullscreen)));
         self.discord();
         let playing = self.d.media.playing;
         let live = self.d.mic.is_some() || self.d.screen.is_some() || self.d.timer.is_some() || self.d.sw.active || self.d.dl.is_some() || self.d.claude_active();
@@ -1394,7 +1919,8 @@ impl App {
         }
         self.pump();
     }
-    pub fn reassert_topmost(&self) {
+    pub fn reassert_topmost(&mut self) {
+        self.check_lock();
         // typing a reply: the text box must stay above the island, never under it
         if crate::reply::is_open() {
             crate::reply::raise();
@@ -1429,6 +1955,9 @@ impl App {
             };
             add(m, M_SETTINGS, "Settings\u{2026}", false);
             sep(m);
+            if d.s.np_on {
+                add(m, M_NOW, &format!("Full-screen music\t{}", settings::key_name(d.s.np_mods, d.s.np_vk)), self.np.is_some());
+            }
             add(m, M_WIDGET, &format!("{}\tCtrl+Alt+E", t("widget")), self.widget.is_some());
             // timer
             let tm = CreatePopupMenu().unwrap_or_default();
@@ -1456,11 +1985,13 @@ impl App {
         match id {
             M_WIDGET => self.toggle_widget(),
             M_SETTINGS => self.open_settings(),
+            M_NOW => self.toggle_now(),
             M_LOGIN => settings::set_autostart(!settings::autostart_enabled()),
             M_HIDEOSD => {
                 self.d.s.hide_osd = !self.d.s.hide_osd;
                 self.set_hotkeys(self.d.s.hide_osd);
                 crate::src_misc::quiet_banners(self.d.s.hide_osd);
+                crate::src_misc::hide_flyout(self.d.s.hide_osd);
             }
             M_PIN => {
                 self.d.s.pin_open = !self.d.s.pin_open;
@@ -1569,8 +2100,17 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
+        // give Win+L back first; if the view was the lock screen, lock for real before it goes
+        if self.d.s.np_lock {
+            crate::lock::set_policy(false);
+        }
+        if self.is_locked() {
+            crate::lock::leave_to_guard();
+        }
+        self.drop_now();
         self.set_hotkeys(false);
         crate::src_misc::quiet_banners(false);
+        crate::src_misc::hide_flyout(false);
         settings::save(&self.d.s);
     }
 }

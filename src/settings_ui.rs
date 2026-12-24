@@ -21,13 +21,14 @@ pub enum Opt {
     Calls, Share, Cam, MicItem,
     Discord, DcAccount, DcGame, DcSong, DcAi, DcClawd, DcStats, DcTitle, DcDsh, DcTimer, DcIdle,
     Checkins, CheckinMins,
+    NpOn, NpKey, NpLyrics, NpOpen, NpLock,
     Version, OpenLog, Report, Redetect, Quit,
 }
 
 pub enum Kind {
     Toggle(bool),
     Choice(String),
-    Button(&'static str),
+    Button(String),
     Info,
 }
 pub struct Row {
@@ -62,13 +63,14 @@ fn row(opt: Opt, label: &str, sub: &str, kind: Kind) -> Row {
     Row { opt, label: label.into(), sub: sub.into(), kind, enabled: true }
 }
 
-pub const PAGES: [(&str, &str); 7] = [
+pub const PAGES: [(&str, &str); 8] = [
     ("General", "How CanopyWin starts and behaves"),
     ("Island", "When the island shows, hides and comes back"),
     ("Notifications", "Which pop-ups the island shows you"),
     ("Calls & streams", "Call, screen-share, camera and mic indicators"),
     ("Discord", "What your Discord profile shows (Rich Presence)"),
     ("Claude Code", "Claude Code on the island"),
+    ("Music view", "Covers and lyrics on the whole screen"),
     ("About", "Version, logs and troubleshooting"),
 ];
 
@@ -83,6 +85,9 @@ pub struct View<'a> {
     pub login: bool,
     pub widget: bool,
     pub lang: String,
+    pub capture: bool, // waiting for a new shortcut
+    pub note: String,  // why the last one didn't work
+    pub lock_note: String,
 }
 
 pub fn rows(page: usize, v: &View) -> Vec<Row> {
@@ -144,12 +149,30 @@ pub fn rows(page: usize, v: &View) -> Vec<Row> {
             row(Checkins, "Hello messages", "Small check-ins from Claude now and then", Toggle(s.checkins)),
             Row { enabled: s.checkins, ..row(CheckinMins, "How often", "Roughly how often a check-in comes", Choice(format!("{} min", s.checkin_mins))) },
         ],
+        6 => vec![
+            row(NpOn, "Full-screen music view", "Covers, synced lyrics and controls over the whole screen", Toggle(s.np_on)),
+            Row {
+                enabled: s.np_on,
+                ..row(
+                    NpKey,
+                    "Shortcut",
+                    if !v.note.is_empty() { &v.note } else if v.capture { "Press the new keys, or Esc to cancel" } else { "Opens and closes the view. Click to change it" },
+                    Button(if v.capture { "Press keys\u{2026}".into() } else { crate::settings::key_name(s.np_mods, s.np_vk) }),
+                )
+            },
+            Row { enabled: s.np_on, ..row(NpLyrics, "Synced lyrics", "Looks up the title and artist on lrclib.net while the view is open", Toggle(s.np_lyrics)) },
+            Row {
+                enabled: s.np_on,
+                ..row(NpLock, "Replace Win+L", if v.lock_note.is_empty() { "Win+L and sleep show the music view. Opens with your Windows password" } else { &v.lock_note }, Toggle(s.np_lock))
+            },
+            Row { enabled: s.np_on, ..row(NpOpen, "Try it", "Open the view now", Button("Open".into())) },
+        ],
         _ => vec![
             row(Version, &format!("CanopyWin {}", env!("CARGO_PKG_VERSION")), "Dynamic Island for Windows · native build", Info),
-            row(OpenLog, "Log file", "What CanopyWin has been doing", Button("Open")),
-            row(Report, "Diagnostic report", "Saves a report you can share when something's wrong", Button("Save")),
-            row(Redetect, "Hardware", "Look again for battery, brightness, Wi-Fi and Bluetooth", Button("Re-detect")),
-            row(Quit, "Quit CanopyWin", "Close the island until you start it again", Button("Quit")),
+            row(OpenLog, "Log file", "What CanopyWin has been doing", Button("Open".into())),
+            row(Report, "Diagnostic report", "Saves a report you can share when something's wrong", Button("Save".into())),
+            row(Redetect, "Hardware", "Look again for battery, brightness, Wi-Fi and Bluetooth", Button("Re-detect".into())),
+            row(Quit, "Quit CanopyWin", "Close the island until you start it again", Button("Quit".into())),
         ],
     }
 }
@@ -172,11 +195,14 @@ pub struct SettingsWin {
     pub scroll: f32,
     max_scroll: f32,
     pub dirty: bool,
+    pub capture: bool,
+    pub note: String,
+    pub lock_note: String,
 }
 
 impl SettingsWin {
     pub fn new(hwnd: HWND, scale: f32) -> SettingsWin {
-        SettingsWin { hwnd, scale, surf: None, page: 0, hover: None, press: None, regions: vec![], scroll: 0.0, max_scroll: 0.0, dirty: true }
+        SettingsWin { hwnd, scale, surf: None, page: 0, hover: None, press: None, regions: vec![], scroll: 0.0, max_scroll: 0.0, dirty: true, capture: false, note: String::new(), lock_note: String::new() }
     }
     pub fn px(&self) -> (i32, i32) {
         ((W * self.scale).ceil() as i32, (H * self.scale).ceil() as i32)
@@ -205,6 +231,7 @@ impl SettingsWin {
     pub fn go(&mut self, page: usize) {
         if page != self.page {
             self.page = page;
+            self.note.clear();
             self.scroll = 0.0;
             self.dirty = true;
         }
@@ -257,6 +284,7 @@ impl SettingsWin {
                 3 => icons::phone("#ffffff"),
                 4 => icons::bolt(),
                 5 => icons::claude("#d97757"),
+                6 => icons::lyrics(),
                 _ => icons::shield(),
             };
             g.push_layer(None, if sel { 1.0 } else { 0.7 });

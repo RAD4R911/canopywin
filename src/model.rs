@@ -128,6 +128,9 @@ pub enum Ev {
     ClaudeSessions(Vec<ClaudeFile>),
     ClaudeChat(String, Vec<ChatMsg>, String),
     Pop(String),
+    LockSetup(bool),
+    SignIn(crate::signin::Answer),
+    Lyrics(String, Option<crate::lyrics::Lines>),
 }
 
 static TX: OnceLock<Mutex<Sender<Ev>>> = OnceLock::new();

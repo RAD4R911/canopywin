@@ -12,6 +12,7 @@ pub fn prev() -> String { fill(r##"<path d="M6 6h2v12H6zM9.5 12 18 6v12z"/>"##, 
 pub fn next() -> String { fill(r##"<path d="M16 6h2v12h-2zM6 18V6l8.5 6z"/>"##, "#fff") }
 pub fn bolt() -> String { fill(r##"<path d="M13 2 4 14h6l-1 8 9-12h-6z"/>"##, "#fbbf24") }
 pub fn lock() -> String { raw(r##"fill="none" stroke="#fff" stroke-width="2""##, r##"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/>"##) }
+pub fn padlock() -> String { raw(r##"fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round""##, r##"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"##) }
 pub fn bell() -> String { fill(r##"<path d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6V11a6 6 0 0 0-4.5-5.8V4.5a1.5 1.5 0 0 0-3 0v.7A6 6 0 0 0 6 11v5l-2 2v1h16v-1z"/>"##, "#ff9f0a") }
 pub fn bt() -> String { raw(r##"fill="none" stroke="#fff" stroke-width="2""##, r##"<path d="M7 7l10 10-5 4V3l5 4L7 17"/>"##) }
 pub fn bat_low() -> String { fill(r##"<path d="M16 4h-1V2H9v2H8a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1zm-3 13h-2v-2h2zm0-4h-2V8h2z"/>"##, "#ff453a") }
@@ -51,6 +52,8 @@ pub fn moon() -> String { fill(r##"<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 
 pub fn shield() -> String { fill(r##"<path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5z"/>"##, "#30d158") }
 pub fn monitor() -> String { fill(r##"<path d="M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-7l1 3h2v2H7v-2h2l1-3H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/>"##, "#fff") }
 pub fn close() -> String { raw(r##"fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round""##, r##"<path d="M6 6l12 12M18 6 6 18"/>"##) }
+pub fn lyrics() -> String { raw(r##"fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round""##, r##"<path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-8l-5 4v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM7.5 8.7h9M7.5 12.5h5.5"/>"##) }
+pub fn open_app() -> String { raw(r##"fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round""##, r##"<path d="M13 4h7v7M20 4l-9 9M9 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-4"/>"##) }
 pub fn music() -> String { raw(r##"fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round""##, r##"<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>"##) }
 
 /// Claude's spark: rays of slightly different lengths around a small core

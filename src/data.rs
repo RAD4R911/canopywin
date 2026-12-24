@@ -87,6 +87,38 @@ pub struct Data {
 }
 
 impl Data {
+    pub fn new(s: Settings) -> Data {
+        Data {
+            s,
+            lang: "en".into(),
+            locale: vec![],
+            media: MediaInfo::default(),
+            art: None,
+            ov: None,
+            mic: None,
+            muted: false,
+            deaf: false,
+            cam: None,
+            screen: None,
+            timer: None,
+            sw: Stopwatch::default(),
+            dl: None,
+            wifi: None,
+            online: None,
+            bt: vec![],
+            stats: None,
+            weather: None,
+            bat: None,
+            hw: Hw::default(),
+            fullscreen: false,
+            vol: None,
+            claude: vec![],
+            claude_sel: None,
+            chat: vec![],
+            chat_sid: String::new(),
+            chat_title: String::new(),
+        }
+    }
     pub fn t(&self, k: &str) -> String {
         crate::i18n::t(&self.lang, k)
     }

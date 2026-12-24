@@ -46,10 +46,15 @@ pub struct Settings {
     pub dc_timer: bool,
     pub dc_idle: bool,
     pub checkin_mins: u32,
+    pub np_on: bool, // the full-screen music view and its shortcut
+    pub np_mods: u32,
+    pub np_vk: u32,
+    pub np_lyrics: bool,
+    pub np_lock: bool, // Win+L opens the music view first
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: "auto".into(), hide_osd: true, hide_fs: true, clip_alert: true, pin_open: false, wheel_volume: true, widget_open: false, widget_pos: None, migrated: false, checkins: true, discord: true, stealth: false, flick: true, knock: true, idle_secs: 10, peek_secs: 10, flick_sens: 1, viz: true, song_pop: true, notifs: true, bt_pops: true, net_pops: true, dl_pops: true, kb_pops: true, dev_pops: true, call_pop: true, calls: true, share: true, cam: true, mic_item: true, dc_account: String::new(), dc_game: true, dc_song: true, dc_claude: true, dc_codex: true, dc_codex_first: false, dc_dsh: true, dc_clawd: true, dc_stats: true, dc_title: false, dc_timer: true, dc_idle: true, checkin_mins: 20 }
+        Settings { lang: "auto".into(), hide_osd: true, hide_fs: true, clip_alert: true, pin_open: false, wheel_volume: true, widget_open: false, widget_pos: None, migrated: false, checkins: true, discord: true, stealth: false, flick: true, knock: true, idle_secs: 10, peek_secs: 10, flick_sens: 1, viz: true, song_pop: true, notifs: true, bt_pops: true, net_pops: true, dl_pops: true, kb_pops: true, dev_pops: true, call_pop: true, calls: true, share: true, cam: true, mic_item: true, dc_account: String::new(), dc_game: true, dc_song: true, dc_claude: true, dc_codex: true, dc_codex_first: false, dc_dsh: true, dc_clawd: true, dc_stats: true, dc_title: false, dc_timer: true, dc_idle: true, checkin_mins: 20, np_on: true, np_mods: 3, np_vk: 'M' as u32, np_lyrics: true, np_lock: false }
     }
 }
 fn file() -> std::path::PathBuf {
@@ -59,8 +64,57 @@ pub fn load() -> Settings {
     std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 pub fn save(s: &Settings) {
+    // practice runs change nothing for real
+    if crate::lock::dry() {
+        return;
+    }
     if let Ok(j) = serde_json::to_string_pretty(s) {
         let _ = std::fs::write(file(), j);
+    }
+}
+
+/// "Ctrl+Alt+M" for RegisterHotKey's modifier bits (1 Alt, 2 Ctrl, 4 Shift, 8 Win) and a virtual key
+pub fn key_name(mods: u32, vk: u32) -> String {
+    let mut s = String::new();
+    for (bit, n) in [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")] {
+        if mods & bit != 0 {
+            s += n;
+        }
+    }
+    s + &match vk {
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::*;
+            let mut buf = [0u16; 32];
+            unsafe {
+                // the navigation keys share scan codes with the number pad
+                let ext = if (0x21..=0x2E).contains(&vk) { 1 << 24 } else { 0 };
+                GetKeyNameTextW(((MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16) | ext) as i32, &mut buf);
+            }
+            let n = crate::util::from_wide(&buf);
+            if n.is_empty() { format!("Key {vk}") } else { n }
+        }
+    }
+}
+/// a shortcut that won't get in the way of typing: Ctrl, Alt or Win plus a key, or an F key
+pub fn key_ok(mods: u32, vk: u32) -> bool {
+    mods & 0b1011 != 0 || (0x70..=0x87).contains(&vk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shortcuts() {
+        assert_eq!(key_name(3, 'M' as u32), "Ctrl+Alt+M");
+        assert_eq!(key_name(0, 0x79), "F10");
+        assert!(key_ok(3, 'M' as u32) && key_ok(0, 0x79) && !key_ok(0, 'M' as u32) && !key_ok(4, 'M' as u32));
+    }
+    #[test]
+    fn old_settings_files_get_the_new_options() {
+        let s: Settings = serde_json::from_str(r#"{"lang":"auto","viz":false}"#).unwrap();
+        assert!(s.np_on && s.np_lyrics && !s.viz && s.np_vk == 'M' as u32);
     }
 }
 
