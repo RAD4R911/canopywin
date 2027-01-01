@@ -105,7 +105,7 @@ impl Widget {
         let cy = ty + 26.0;
         let tf = f(10.0, 400);
         g.text(&fmt_secs(pos), R::new(rx, cy - 8.0, 40.0, 16.0), &tf, WHITE.a(0.6), Align::L);
-        g.text(&fmt_secs(dur), R::new(rx + rw - 40.0, cy - 8.0, 40.0, 16.0), &tf, WHITE.a(0.6), Align::Rt);
+        g.text(&if dur > 0.0 { fmt_secs(dur) } else { String::new() }, R::new(rx + rw - 40.0, cy - 8.0, 40.0, 16.0), &tf, WHITE.a(0.6), Align::Rt);
         let mid = rx + rw / 2.0;
         let pp = if d.media.playing { icons::pause() } else { icons::play() };
         self.btn(g, WAct::Prev, R::new(mid - 15.0 - 34.0, cy - 13.0, 26.0, 26.0), &icons::prev(), 20.0);

@@ -27,6 +27,31 @@ pub struct Queue {
     error: String,
 }
 
+/// the playing song and its cover, for when Windows does not know Spotify
+static CURRENT: std::sync::Mutex<(String, String, Option<Vec<u8>>)> = std::sync::Mutex::new((String::new(), String::new(), None));
+pub fn current_cover(title: &str) -> Option<Vec<u8>> {
+    let c = CURRENT.lock().ok()?;
+    if c.0.trim().eq_ignore_ascii_case(title.trim()) { c.2.clone() } else { None }
+}
+fn set_current(i: &Item) {
+    let Ok(mut c) = CURRENT.lock() else { return };
+    if c.0 == i.title && c.1 == i.img {
+        return;
+    }
+    *c = (i.title.clone(), i.img.clone(), None);
+    let url = i.img.clone();
+    if !url.is_empty() {
+        spawn("queue-current", move || {
+            let b = download(&url);
+            if let Ok(mut c) = CURRENT.lock() {
+                if c.1 == url {
+                    c.2 = b;
+                }
+            }
+        });
+    }
+}
+
 pub fn start() {
     spawn("queue", || {
         let l = match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
@@ -44,6 +69,7 @@ pub fn start() {
             } else if last.current.title.is_empty() {
                 logm(&format!("queue: Spotify is connected, {} songs next", q.next.len()));
             }
+            set_current(&q.current);
             last = q.clone();
             post(Ev::Queue(q));
         }

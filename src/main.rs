@@ -29,6 +29,7 @@ mod src_misc;
 mod src_notif;
 mod src_priv;
 mod src_queue;
+mod src_spotify;
 mod src_sys;
 mod src_viz;
 mod src_flick;

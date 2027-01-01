@@ -68,7 +68,7 @@ const NOT_FS_GAME: &[&str] = &[
     "magnify", "osk", "rundll32", "consent", "logonui", "vlc", "plex", "kodi", "stremio", "mstsc", "vmware", "virtualboxvm",
 ];
 
-fn exe_path(pid: u32) -> Option<String> {
+pub fn exe_path(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];

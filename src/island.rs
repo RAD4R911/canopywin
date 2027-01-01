@@ -1222,7 +1222,7 @@ impl Island {
         let pos = d.media_pos();
         let dur = d.media.dur;
         let left = fmt_secs(pos);
-        let right = format!("-{}", fmt_secs((dur - pos).max(0.0)));
+        let right = if dur > 0.0 { format!("-{}", fmt_secs((dur - pos).max(0.0))) } else { String::new() };
         let lw = g.measure("00:00", &mono).max(g.measure(&left, &mono));
         let rw = g.measure("-00:00", &mono).max(g.measure(&right, &mono));
         g.text(&left, R::new(c.x, py, lw, 12.0), &mono, WHITE.a(0.6), Align::L);

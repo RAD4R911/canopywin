@@ -947,7 +947,7 @@ impl NowPlaying {
             let time = f(11.0, 600);
             let br = R::new(tx + 40.0, m.y + 46.0, tw - 80.0, 4.0);
             g.text(&fmt_secs(pos), R::new(tx, br.y - 7.0, 38.0, 18.0), &time, WHITE.a(0.6), Align::L);
-            g.text(&fmt_secs(dur), R::new(tx + tw - 38.0, br.y - 7.0, 38.0, 18.0), &time, WHITE.a(0.6), Align::Rt);
+            g.text(&if dur > 0.0 { fmt_secs(dur) } else { String::new() }, R::new(tx + tw - 38.0, br.y - 7.0, 38.0, 18.0), &time, WHITE.a(0.6), Align::Rt);
             let hot = self.hover == Some(NAct::Seek);
             let b = if hot { br.grow(1.0) } else { br };
             g.rrect(b, b.h / 2.0, WHITE.a(0.24));
