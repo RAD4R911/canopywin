@@ -169,6 +169,11 @@ fn send() {
         }
         return;
     }
+    if target.pid == u32::MAX {
+        close();
+        post(Ev::CodexSend(text,target.title));
+        return;
+    }
     let term = if target.waiting { None } else { crate::src_claude::terminal_window(target.pid) };
     if let Some(h) = term {
         unsafe {
@@ -306,7 +311,7 @@ extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(1);
             }
             WM_PAINT => {
-                // a small orange send arrow on the right
+                // Match the island send button for the active chat.
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(h, &mut ps);
                 let mut rc = RECT::default();
@@ -314,7 +319,8 @@ extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let r = (rc.bottom - rc.top) / 2 - 4;
                 let cx = rc.right - r - 6;
                 let cy = (rc.bottom - rc.top) / 2;
-                let br = CreateSolidBrush(COLORREF(0x005777d9));
+                let codex = ST.with(|s| s.borrow().as_ref().is_some_and(|st| st.target.pid == u32::MAX));
+                let br = CreateSolidBrush(COLORREF(if codex { 0x00ffd264 } else { 0x005777d9 }));
                 let old = SelectObject(dc, br);
                 let pen = CreatePen(PS_NULL, 0, COLORREF(0));
                 let oldp = SelectObject(dc, pen);

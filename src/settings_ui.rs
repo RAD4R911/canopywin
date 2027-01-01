@@ -138,7 +138,7 @@ pub fn rows(page: usize, v: &View) -> Vec<Row> {
             Row { enabled: s.discord, ..row(DcGame, "The game you're playing", "\"Playing War Thunder\"", Toggle(s.dc_game)) },
             Row { enabled: s.discord, ..row(DcSong, "The song you're listening to", "Title and artist", Toggle(s.dc_song)) },
             Row { enabled: s.discord, ..row(DcAi, "AI on the card", "Status, art and stats of Claude Code, Codex / ChatGPT, or both", Choice(ai_choice(s).into())) },
-            Row { enabled: ai, ..row(DcClawd, "Big AI art", "Clawd or the OpenAI logo as the big picture, CanopyWin in the corner", Toggle(s.dc_clawd)) },
+            Row { enabled: ai, ..row(DcClawd, "Big AI art", "Clawd or the animated Codex pet as the big picture, CanopyWin in the corner", Toggle(s.dc_clawd)) },
             Row { enabled: ai, ..row(DcStats, "AI usage stats", "Take turns showing tokens, models, prompts and active time", Toggle(s.dc_stats)) },
             Row { enabled: ai && s.dc_clawd, ..row(DcTitle, "Use the AI's name as title", "\"Claude Code\" or \"Codex\" instead of \"CanopyWin\"", Toggle(s.dc_title)) },
             Row { enabled: s.discord, ..row(DcDsh, "DeepSeek Harness status", "Working / open, the model, with the DeepSeek badge", Toggle(s.dc_dsh)) },

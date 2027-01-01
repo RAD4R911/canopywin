@@ -23,8 +23,6 @@ pub fn order<T>(m: Mode, claude: T, codex: T) -> (T, T) {
     if m.codex_first() { (codex, claude) } else { (claude, codex) }
 }
 
-/// OpenAI's logo (their GitHub avatar); Discord fetches it server-side
-pub const OPENAI: &str = "https://avatars.githubusercontent.com/u/14957082?s=512&v=4";
 
 /// Clawd GIFs from totallyrad1's public claude-rpc-assets repo
 pub fn clawd(f: &str) -> String {
@@ -42,6 +40,7 @@ pub fn title(m: Mode) -> &'static str {
 
 /// what Codex is doing: (long, short)
 pub fn codex_status(c: &crate::src_codex::Codex) -> (String, String) {
+    if c.waiting { return ("Codex needs approval".into(), "Codex needs approval".into()); }
     match c.working {
         0 if c.app => ("ChatGPT & Codex open".into(), "Codex open".into()),
         0 => ("Coding with Codex".into(), "Codex open".into()),
@@ -110,6 +109,12 @@ mod tests {
         Stats { week: t, today: t, all: t, models: [(model.to_string(), t)].into(), models_all: [(model.to_string(), t)].into(), prompts_all: 2, prompts_week: 1, agents_all: 1, active_week: 60 }
     }
     #[test]
+    fn pet_follows_thread_count() {
+        for (count, pose) in [(0, "sleeping"), (1, "working-typing"), (2, "working-building"), (9, "working-building")] {
+            assert!(codex_pet(count).ends_with(&format!("/codex-{pose}.gif")));
+        }
+    }
+    #[test]
     fn pages() {
         let (a, b) = (st("Opus 5.5", 3_000_000), st("GPT-6.3 Astra", 1_000_000));
         let p = pages_for(Some(a.clone()), Some(b.clone()), Mode::ClaudeCodex);
@@ -124,4 +129,18 @@ mod tests {
         assert!(pages_for(Some(a.clone()), Some(Stats::default()), Mode::Codex).is_empty());
         assert_eq!(pages_for(Some(a), Some(Stats::default()), Mode::ClaudeCodex)[0].0, "Claude · 3.0M tokens all time");
     }
+}
+
+/// Use the same thread count as the status text, including on stats pages.
+pub fn pet(c: Option<crate::src_codex::Codex>) -> String {
+    if c.is_some_and(|c| c.waiting) {return "https://raw.githubusercontent.com/RAD4R911/canopywin/5fb7906f2c75172476c3fa12aed5a445da018fc4/codex-notification.gif".into();}
+    codex_pet(c.map_or(0, |c| c.working))
+}
+fn codex_pet(working: usize) -> String {
+    let pose = match working {
+        0 => "sleeping",
+        1 => "working-typing",
+        _ => "working-building",
+    };
+    format!("https://raw.githubusercontent.com/RAD4R911/canopywin/a0ede6a765104f543c0b0307ae893259a76742b5/codex-{pose}.gif")
 }

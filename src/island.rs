@@ -28,6 +28,7 @@ const SUB: Font = f(12.0, 400);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pg {
+    Codex,
     Media,
     Call,
     Share,
@@ -52,6 +53,7 @@ pub enum Action {
     ClaudeFocus(u32),
     ClaudeSel(u32),
     ClaudeBack,
+    Codex, CodexBack, ChooseChat(usize), ChatPage(usize),
     ClaudeReply(u32),
 }
 impl Action {
@@ -167,7 +169,7 @@ pub struct Island {
     pub pill: R,
     pub transparent: bool,
     notif_height_cached: f32,
-    chat_scroll: f32,
+    pub chat_scroll: f32,
     chat_max: f32,
     pub reply_rect: Option<R>,
     pub hold: bool, // the reply box is open on top: stay open and still
@@ -265,7 +267,7 @@ impl Island {
         self.dirty = true;
     }
     pub fn in_chat(&self, d: &Data) -> bool {
-        self.open && self.pg == Pg::Claude && d.chat_session().is_some()
+        self.open && (self.pg==Pg::Codex || (self.pg == Pg::Claude && d.chat_session().is_some()))
     }
     pub fn show_chat(&mut self) {
         self.chat_scroll = 0.0;
@@ -278,6 +280,7 @@ impl Island {
         self.dirty = true;
     }
     pub fn media_started(&mut self) {
+        if self.open && self.pg==Pg::Codex {return;}
         self.pg = Pg::Media;
         self.dirty = true;
     }
@@ -657,7 +660,7 @@ impl Island {
         let visible = self.idle_v < 0.99 && !self.hidden;
         let ambient = visible
             && ((!self.open && self.notif.is_none() && !ov && items.iter().take(4).any(|i| matches!(i, Item::Mic | Item::Music | Item::Call)))
-                || (self.open && ((self.pg == Pg::Media && d.media.playing) || self.pg == Pg::Call || self.pg == Pg::Dl))
+                || (self.open && (((d.cx_wait||d.cx_busy) && matches!(self.pg,Pg::Media|Pg::Status)) || (self.pg == Pg::Media && d.media.playing) || self.pg == Pg::Call || self.pg == Pg::Dl))
                 || self.notif.as_ref().map(|n| n.call && !n.missed).unwrap_or(false));
         // next timed event
         let mut next: Option<Instant> = None;
@@ -711,7 +714,8 @@ impl Island {
             }
             _ => 140.0,
         };
-        (content + 32.0 + 12.0).max(184.0)
+        if self.pg==Pg::Codex {return 384.0;}
+        (content + 32.0 + 12.0).max(184.0) + if matches!(self.pg,Pg::Media|Pg::Status){42.0}else{0.0}
     }
 
     // ---------- drawing ----------
@@ -1123,14 +1127,15 @@ impl Island {
         g.translate(off, 0.0);
         g.push_layer(None, k.max(0.01));
         match self.pg {
-            Pg::Media => self.pg_media(d, g, c),
+            Pg::Codex => self.pg_chat(d,g,c,&Claude{pid:u32::MAX,name:"Codex".into(),..Default::default()}),
+            Pg::Media => {let body=self.codex_top(d,g,c);self.pg_media(d,g,body)},
             Pg::Timer => self.pg_timer(d, g, c),
             Pg::Sw => self.pg_sw(d, g, c),
             Pg::Call => self.pg_call(d, g, c),
             Pg::Share => self.pg_share(d, g, c),
             Pg::Dl => self.pg_dl(d, g, c),
             Pg::Claude => self.pg_claude(d, g, c),
-            Pg::Status => self.pg_status(d, g, c),
+            Pg::Status => {let body=self.codex_top(d,g,c);self.pg_status(d,g,body)},
         }
         g.pop_layer();
         g.restore(saved);
@@ -1413,17 +1418,67 @@ impl Island {
     }
 
     /// one session's conversation: session tabs on top, messages, live status at the bottom
+    fn codex_top(&mut self,d:&Data,g:&Gfx,c:R)->R {
+        let row=R::new(c.x,c.y-4.0,c.w,36.0);
+        self.regions.push((row,Action::Codex));
+        let k=(now_ms() as f64/175.0).sin() as f32;
+        let y=c.y-3.0+if d.cx_wait || d.cx_busy {2.0*k}else{0.0};
+        if let Some(a)=&d.pet {g.image_cover(&a.bmp,a.w,a.h,R::new(c.x,y,34.0,34.0),6.0,1.0,false);}
+        if d.cx_wait {
+            g.circle(c.x+29.0,y+6.0,6.0,RED);
+            g.text("!",R::new(c.x+23.0,y-1.0,12.0,14.0),&f(10.0,800),WHITE,Align::C);
+        }
+        let label=if d.cx_wait {"Codex needs approval"}else if d.cx_busy {"Codex is thinking…"}else{"Ask Codex"};
+        g.text(label,R::new(c.x+40.0,row.y,c.w-72.0,row.h),&f(13.0,600),if d.cx_wait{AMBER}else{WHITE},Align::L);
+        g.text("›",R::new(c.x+c.w-24.0,row.y,24.0,row.h),&f(21.0,600),BLUE,Align::C);
+        g.rect(R::new(c.x,c.y+35.0,c.w,1.0),WHITE.a(0.13));
+        R::new(c.x,c.y+42.0,c.w,c.h-42.0)
+    }
+
     fn pg_chat(&mut self, d: &Data, g: &Gfx, c: R, s: &Claude) {
         let now = now_ms();
         let top = c.y - 2.0;
-        // back
+        let cx=self.pg==Pg::Codex;
+        let back_action=if cx && !d.picker{Action::Codex}else if cx{Action::CodexBack}else{Action::ClaudeBack};
         let back = R::new(c.x - 6.0, top, 26.0, 26.0);
-        self.regions.push((back, Action::ClaudeBack));
-        let hb = self.hover_act == Some(Action::ClaudeBack);
+        self.regions.push((back, back_action));
+        let hb = self.hover_act == Some(back_action);
         if hb {
             g.circle(back.x + 13.0, back.y + 13.0, 13.0, WHITE.a(0.12));
         }
         g.text("‹", R::new(back.x, back.y - 2.0, back.w, back.h), &f(20.0, 500), WHITE.a(if hb { 1.0 } else { 0.75 }), Align::C);
+        let sy = c.y+c.h-16.0;
+        if cx {
+            if let Some(a)=&d.pet {g.image_cover(&a.bmp,a.w,a.h,R::new(c.x+24.0,top-4.0,34.0,34.0),6.0,1.0,false);}
+            let heading=if d.picker {"Codex chats"}else{d.selected.as_ref().map_or("Island chat",|t|t.title.as_str())};
+            g.text(heading,R::new(c.x+64.0,top,c.w-68.0,26.0),&f(14.0,700),WHITE,Align::L);
+            if d.picker {
+                let mut row=|y:f32,label:&str,act:Action,color:C|{
+                    let rect=R::new(c.x,y,c.w,35.0);
+                    self.regions.push((rect,act));
+                    g.rrect(rect,10.0,if self.hover_act==Some(act){C::hex(0x303746)}else{C::hex(0x191b20)});
+                    g.text(label,R::new(c.x+12.0,y,c.w-44.0,35.0),&f(12.5,600),color,Align::L);
+                    g.text("›",R::new(c.x+c.w-29.0,y,24.0,35.0),&f(18.0,600),BLUE,Align::C);
+                };
+                row(top+35.0,"Island chat · Message Codex",Action::ChooseChat(usize::MAX),BLUE);
+                for (j,t) in d.threads.iter().skip(d.offset).take(6).enumerate(){
+                    row(top+77.0+j as f32*39.0,&t.title,Action::ChooseChat(d.offset+j),WHITE);
+                }
+                let count=d.threads.len();
+                let label=if count==0 {"No saved chats yet".into()}else{format!("{}–{} of {}",d.offset+1,(d.offset+6).min(count),count)};
+                g.text(&label,R::new(c.x,sy-4.0,c.w,24.0),&f(12.0,500),WHITE.a(0.65),Align::C);
+                for (enabled,x,label,next) in [(d.offset>0,c.x,"‹ Previous",d.offset.saturating_sub(6)),(d.offset+6<count,c.x+c.w-90.0,"Next ›",d.offset+6)]{
+                    if enabled {
+                        let rect=R::new(x,sy-6.0,90.0,28.0);
+                        self.regions.push((rect,Action::ChatPage(next)));
+                        g.text(label,rect,&f(12.0,600),BLUE,Align::C);
+                    }
+                }
+                return;
+            }
+            let status=if d.cx_wait{"Approval needed · Review in Codex"}else if d.cx_busy{"Waiting for Codex…"}else{"Enter to send · Esc to cancel"};
+            g.text(status,R::new(c.x,sy,c.w,16.0),&f(11.5,500),if d.cx_wait{AMBER}else{BLUE},Align::L);
+        }else{
         // terminal button
         let tf = f(11.5, 600);
         let tl = "Terminal ↗";
@@ -1491,33 +1546,37 @@ impl Island {
         if !el.is_empty() {
             g.text(&el, R::new(c.x + c.w - elw, sy, elw, 16.0), &f(11.5, 600), CLAUDE, Align::Rt);
         }
+        }
         // reply field: tapping it opens a real text box right on top of it
-        let fr = R::new(c.x, sy - 8.0 - 32.0, c.w, 32.0);
+        let saved=cx && d.selected.is_some();
+        let fr = R::new(c.x, sy - 40.0, c.w, 32.0);
+        {
         let ra = Action::ClaudeReply(s.pid);
-        self.regions.push((fr, ra));
+        if !cx || (!d.cx_busy && !d.loading) {self.regions.push((fr, ra));}
         self.reply_rect = Some(fr);
         let hov = self.hover_act == Some(ra);
         g.rrect(fr, 16.0, if hov { C::hex(0x363638) } else { C::hex(0x2c2c2e) });
-        g.text(&format!("Message {}…", s.title()), R::new(fr.x + 14.0, fr.y, fr.w - 60.0, fr.h), &f(12.5, 400), WHITE.a(0.45), Align::L);
-        g.circle(fr.x + fr.w - 17.0, fr.y + 16.0, 12.0, CLAUDE.a(if hov { 1.0 } else { 0.8 }));
+        g.text(&if cx && d.cx_busy {"Waiting for Codex…".into()}else if cx && d.loading {"Loading chat…".into()}else{format!("Message {}…",s.title())}, R::new(fr.x + 14.0, fr.y, fr.w - 60.0, fr.h), &f(12.5, 400), WHITE.a(0.45), Align::L);
+        g.circle(fr.x + fr.w - 17.0, fr.y + 16.0, 12.0, (if cx {BLUE}else{CLAUDE}).a(if hov { 1.0 } else { 0.8 }));
         g.text("↑", R::new(fr.x + fr.w - 29.0, fr.y + 1.0, 24.0, 30.0), &f(14.0, 700), WHITE, Align::C);
+        }
         // messages, newest at the bottom
         let area = R::new(c.x, top + 34.0, c.w, fr.y - 8.0 - (top + 34.0));
         let ft = f(12.0, 400);
         let lh = 16.0;
-        if d.chat.is_empty() || d.chat_sid != s.sid {
-            let t = if d.chat_sid != s.sid { "Loading…" } else { "No messages yet" };
+        let messages=if saved{&d.history}else if cx {&d.cx_chat}else{&d.chat};
+        if messages.is_empty() || (!cx && d.chat_sid != s.sid) {
+            let t = if saved {if d.loading {"Loading…"}else{"No messages found"}}else if cx {"Ask Codex anything"}else if d.chat_sid != s.sid { "Loading…" } else { "No messages yet" };
             g.text(t, area, &SUB, WHITE.a(0.5), Align::C);
             self.chat_max = 0.0;
             return;
         }
         let bub_max = area.w * 0.8;
-        let heights: Vec<f32> = d
-            .chat
+        let heights: Vec<f32> = messages
             .iter()
             .map(|m| match m.kind {
-                0 => g.line_count(&m.text, bub_max - 20.0, &ft).clamp(1, 6) as f32 * lh + 12.0,
-                1 => g.line_count(&m.text, area.w - 20.0, &ft).clamp(1, 12) as f32 * lh,
+                0 => g.line_count(&m.text, bub_max - 20.0, &ft).clamp(1, if cx{4096}else{6}) as f32 * lh + 12.0,
+                1 => g.line_count(&m.text, area.w - 20.0, &ft).clamp(1, if cx {4096}else{12}) as f32 * lh,
                 _ => 16.0,
             })
             .collect();
@@ -1527,7 +1586,7 @@ impl Island {
         self.chat_scroll = self.chat_scroll.clamp(0.0, self.chat_max);
         g.clip(area);
         let mut y = area.y + area.h + self.chat_scroll;
-        for (m, h) in d.chat.iter().zip(&heights).rev() {
+        for (m, h) in messages.iter().zip(&heights).rev() {
             y -= h;
             if y + h < area.y {
                 break;
@@ -1542,8 +1601,8 @@ impl Island {
                         g.text_lines(&m.text, R::new(r.x + 11.0, r.y + 6.0, bw - 20.0, h - 12.0), &ft, WHITE, Align::L, 6);
                     }
                     1 => {
-                        g.icon(&icons::claude(CLAUDE_HEX), area.x, y + 2.0, 12.0);
-                        g.text_lines(&m.text, R::new(area.x + 20.0, y, area.w - 20.0, *h), &ft, WHITE.a(0.92), Align::L, 12);
+                        if cx {g.circle(area.x+6.0,y+8.0,4.0,BLUE);}else{g.icon(&icons::claude(CLAUDE_HEX), area.x, y + 2.0, 12.0);}
+                        g.text_lines(&m.text, R::new(area.x + 20.0, y, area.w - 20.0, *h), &ft, WHITE.a(0.92), Align::L, if cx{15}else{12});
                     }
                     _ => {
                         g.circle(area.x + 6.0, y + 8.0, 2.5, WHITE.a(0.3));
@@ -1658,6 +1717,7 @@ pub fn pages(d: &Data) -> Vec<Pg> {
         }
     }
     p.push(Pg::Status);
+    p.push(Pg::Codex);
     p
 }
 
@@ -1745,5 +1805,48 @@ fn wave_h(b: usize, n: usize, play: bool, t: f32, bands: Option<[f32; 4]>) -> f3
             let delays = [0.0, 0.1, 0.25, 0.4, 0.15];
             4.0 + 12.0 * alternate(t, 0.7, delays[b % 5])
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn island_codex_preview() {
+    unsafe {let _=windows::Win32::System::Com::CoInitializeEx(None,windows::Win32::System::Com::COINIT_MULTITHREADED);}
+    let g=Gfx::new().unwrap();
+    let mut d=Data::new(Default::default());
+    d.pet=g.load_art(include_bytes!("../assets/codex.png"));
+    assert!(d.pet.is_some());
+    d.media.active=true;
+    d.media.title="Night Drive".into();
+    d.media.artist="Local player".into();
+    let mut i=Island::new(HWND::default(),RECT::default(),1.0);
+    i.open=true;
+    i.pg_t0=Instant::now()-Duration::from_secs(1);
+    for (pg,w,h,path) in [(Pg::Media,340.,226.,"../media.png"),(Pg::Codex,420.,384.,"../chat.png"),(Pg::Codex,420.,384.,"../picker.png")]{
+        i.pg=pg;
+        d.picker=path.ends_with("picker.png");
+        if d.picker {
+            d.threads=["CanopyWin Discord presence","Update the music controls","Add a notification animation","Review the chat layout","Fix the volume indicator","Test the Windows build","Earlier conversation"].iter().enumerate().map(|(i,t)|crate::codex_chat::Thread{id:i.to_string(),title:t.to_string(),path:Default::default()}).collect();
+        }
+        if pg==Pg::Codex && !d.picker {
+            d.selected=Some(crate::codex_chat::Thread{id:"sample".into(),title:"CanopyWin Discord presence".into(),path:Default::default()});
+            d.history=vec![crate::model::ChatMsg{kind:0,text:"Can we change the background?".into(),n:1},crate::model::ChatMsg{kind:1,text:"Yes. What color would you like?".into(),n:1}];
+        }
+        i.regions.clear();
+        i.reply_rect=None;
+        d.cx_wait=pg==Pg::Media;
+        let surface=g.surface(w as u32,h as u32).unwrap();
+        g.begin(&surface,1.0);
+        let rect=R::new(0.,0.,w,h);
+        g.rrect(rect,30.,BLACK);
+        i.draw_open(&d,&g,rect);
+        g.end();
+        g.save_png(&surface,path).unwrap();
+        if pg==Pg::Media {assert_eq!(i.hit(100.,24.),Some(Action::Codex));}
+        else if d.picker {
+            assert_eq!(i.hit(100.,100.),Some(Action::ChooseChat(0)));
+            assert_eq!(i.hit(360.,350.),Some(Action::ChatPage(6)));
+        }else {assert_eq!(i.hit(120.,310.),Some(Action::ClaudeReply(u32::MAX)));}
     }
 }

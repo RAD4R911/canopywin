@@ -9,6 +9,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Codex {
+    pub waiting: bool,
     pub working: usize, // threads mid-turn
     pub app: bool,      // the ChatGPT desktop app is open (else only the CLI)
 }
@@ -29,7 +30,7 @@ fn mid_turn(log: &str, whole: bool) -> bool {
     }
 }
 
-fn file_mid_turn(p: &Path) -> bool {
+pub fn file_mid_turn(p: &Path) -> bool {
     const TAIL: u64 = 256 * 1024;
     let Ok(mut f) = std::fs::File::open(p) else { return false };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -60,6 +61,13 @@ fn running() -> (bool, bool) {
     r
 }
 
+fn pending() -> bool {
+    std::fs::read_dir(data_dir().join("pending-codex")).into_iter().flatten().flatten().any(|e| {
+        e.path().extension().is_some_and(|x| x=="pending") &&
+        e.metadata().ok().and_then(|m|m.modified().ok()?.elapsed().ok()).is_some_and(|t|t.as_secs()<3600)
+    })
+}
+
 pub fn start() {
     spawn("codex", || loop {
         let (app, cli) = running();
@@ -68,7 +76,7 @@ pub fn start() {
             walk(&codex_dir().join("sessions"), &mut files);
             // a turn that went silent for 10 minutes was cut off
             let recent = |p: &Path| p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|a| a < Duration::from_secs(600));
-            Codex { working: files.iter().filter(|p| recent(p) && file_mid_turn(p)).count(), app }
+            Codex { waiting: pending(), working: files.iter().filter(|p| recent(p) && file_mid_turn(p)).count(), app }
         });
         let mut cur = CUR.lock().unwrap();
         if *cur != next {

@@ -1034,6 +1034,56 @@ impl App {
                     self.pop_all(icons::bt(), s, None, WHITE);
                 }
             }
+            Ev::Threads(threads)=>{
+                self.d.threads=threads;
+                if self.d.offset>=self.d.threads.len(){self.d.offset=0;}
+            }
+            Ev::History(id,msgs,stamp)=>{
+                if self.d.selected.as_ref().is_some_and(|t|t.id==id){
+                    self.d.history=msgs;
+                    self.d.stamp=stamp;
+                    self.d.loading=false;
+                }
+            }
+            Ev::CodexSend(text,target) if !target.is_empty()=>{
+                if let Some(t)=self.d.threads.iter().find(|t|t.id==target).cloned(){
+                    if !self.d.cx_busy {
+                        self.d.cx_busy=true;
+                        if self.d.selected.as_ref().is_some_and(|s|s.id==target){
+                            self.d.history.push(ChatMsg{kind:0,text:text.clone(),n:1});
+                        }
+                        crate::codex_chat::reply(t,text);
+                    }
+                }else{self.pop_all(icons::bell(),"Chat unavailable".into(),None,WHITE);}
+            }
+            Ev::SavedReply(id,result)=>{
+                self.d.cx_busy=false;
+                if self.d.selected.as_ref().is_some_and(|s|s.id==id){
+                    match result {
+                        Ok(answer)=>{
+                            if !self.d.history.last().is_some_and(|m|m.kind==1 && m.text==answer){
+                                self.d.history.push(ChatMsg{kind:1,text:answer,n:1});
+                            }
+                            self.d.stamp=None;
+                        }
+                        Err(msg)=>self.d.history.push(ChatMsg{kind:1,text:msg,n:1}),
+                    }
+                    for i in &mut self.islands {if i.pg==Pg::Codex {i.chat_scroll=0.0;}}
+                }else if let Err(msg)=result{self.pop_all(icons::bell(),msg,None,WHITE);}
+            }
+            Ev::CodexSend(text,_) => {
+                if !self.d.cx_busy {
+                    self.d.cx_busy=true;
+                    self.d.cx_chat.push(ChatMsg{kind:0,text:text.clone(),n:1});
+                    crate::codex_chat::send(text,self.d.cx_id.clone());
+                }
+            }
+            Ev::CodexAnswer(answer,id) => {
+                self.d.cx_busy=false;
+                self.d.cx_id=id;
+                self.d.cx_chat.push(ChatMsg{kind:1,text:answer,n:1});
+                for i in &mut self.islands {if i.pg==Pg::Codex {i.chat_scroll=0.0;}}
+            }
             Ev::ClaudeSessions(list) => self.claude_files(list),
             Ev::Pop(s) => self.pop_all(icons::claude("#d97757"), s, None, WHITE),
             Ev::ClaudeChat(sid, msgs, title) => {
@@ -1371,6 +1421,30 @@ impl App {
                 self.sw_cmd(c)
             }
             Action::SwReset => self.sw_cmd("stop"),
+            Action::ChatPage(offset)=>self.d.offset=offset,
+            Action::ChooseChat(index)=>{
+                self.d.picker=false;
+                self.d.selected=self.d.threads.get(index).cloned();
+                self.d.history.clear();
+                self.d.stamp=None;
+                self.d.loading=self.d.selected.is_some();
+                if let Some(t)=self.d.selected.clone(){crate::codex_chat::load(t);}
+                for i in &mut self.islands {i.chat_scroll=0.0;i.dirty=true;}
+            }
+            Action::Codex | Action::CodexBack => {
+                if a==Action::Codex {
+                    self.d.picker=true;
+                    self.d.selected=None;
+                    crate::codex_chat::refresh();
+                }
+                for i in &mut self.islands {
+                    if i.open {
+                        i.pg=if a==Action::Codex {Pg::Codex} else {pages(&self.d)[0]};
+                        i.dirty=true;
+                        i.chat_scroll=0.0;
+                    }
+                }
+            }
             Action::ClaudeSel(pid) => {
                 if self.d.claude_sel != Some(pid) {
                     self.d.claude_sel = Some(pid);
@@ -1383,13 +1457,13 @@ impl App {
                 self.chat_watch();
             }
             Action::ClaudeReply(pid) => {
-                let Some(c) = self.d.claude.iter().find(|c| c.pid == pid).cloned() else { return };
+                let c = if pid==u32::MAX {Claude::default()} else if let Some(c)=self.d.claude.iter().find(|c|c.pid==pid){c.clone()}else{return};
                 let Some(isl) = self.islands.iter().find(|i| i.reply_rect.is_some() && i.in_chat(&self.d) && i.hovered).or_else(|| self.islands.iter().find(|i| i.reply_rect.is_some())) else { return };
                 let r = isl.reply_rect.unwrap();
                 let (x, y) = isl.px_pos();
                 let s = isl.scale;
                 let rc = RECT { left: x + (r.x * s) as i32, top: y + (r.y * s) as i32, right: x + ((r.x + r.w) * s) as i32, bottom: y + ((r.y + r.h) * s) as i32 };
-                let title = if c.sid == self.d.chat_sid { self.d.chat_title.clone() } else { String::new() };
+                let title = if pid==u32::MAX {self.d.selected.as_ref().map(|t|t.id.clone()).unwrap_or_default()}else if c.sid == self.d.chat_sid { self.d.chat_title.clone() } else { String::new() };
                 crate::reply::open(rc, s, crate::reply::Target { pid, title, name: c.name.clone(), waiting: c.waiting.is_some() });
             }
             Action::ClaudeBack => {
@@ -1420,7 +1494,11 @@ impl App {
         let mut used = false;
         for i in &mut self.islands {
             if i.hovered && i.in_chat(&self.d) {
-                i.chat_wheel(delta);
+                if i.pg==Pg::Codex && self.d.picker {
+                    if delta>0 {self.d.offset=self.d.offset.saturating_sub(6);}
+                    else if self.d.offset+6<self.d.threads.len(){self.d.offset+=6;}
+                    i.dirty=true;
+                }else{i.chat_wheel(delta);}
                 used = true;
             }
         }
@@ -1564,7 +1642,8 @@ impl App {
             None
         };
         let claude = claude.filter(|_| d.s.dc_claude);
-        let codex = crate::src_codex::current().filter(|_| d.s.dc_codex).map(|c| crate::aicard::codex_status(&c));
+        let current_codex = crate::src_codex::current().filter(|_| d.s.dc_codex);
+        let codex = current_codex.map(|c| crate::aicard::codex_status(&c));
         use crate::aicard::{self, Mode};
         // whichever is open (and allowed) is on the card; with both, they share a line
         let mode = match (&claude, &codex) {
@@ -1606,8 +1685,10 @@ impl App {
             (line, full)
         });
         let (turn, stats) = mode.map(|m| aicard::page(m, d.s.dc_stats)).unwrap_or_default();
-        let codex_art = mode.is_some_and(|m| aicard::codex_art(m, turn));
-        let ai_art = if codex_art { aicard::OPENAI.to_string() }
+        let ask = current_codex.is_some_and(|c| c.waiting);
+        let stats=stats.filter(|_| !ask);
+        let codex_art = ask || mode.is_some_and(|m| aicard::codex_art(m, turn));
+        let ai_art = if codex_art { aicard::pet(current_codex) }
             else if d.claude.iter().any(|c| c.waiting.is_some()) { aicard::clawd("notification") }
             else if busy > 1 { aicard::clawd("working-building") }
             else if busy == 1 { aicard::clawd("working-typing") }
@@ -1616,7 +1697,7 @@ impl App {
         let (badge, badge_img) = match (&ai, &dsh) {
             (Some(b), _) => {
                 let text = if mode == Some(Mode::Claude) { claude_badge.unwrap_or_default() } else { b.0.clone() };
-                (Some(text), if big { "canopywin" } else if codex_art { aicard::OPENAI } else { "claude_code" })
+                (Some(text), if big { "canopywin" } else if codex_art { ai_art.as_str() } else { "claude_code" })
             }
             (None, Some((_, full))) => (Some(full.clone()), "deepseek"),
             _ => (None, ""),
@@ -1659,13 +1740,15 @@ impl App {
         if let (true, Some((a, b))) = (big, stats) {
             lines = vec![a, b];
         }
+        if ask { lines=vec!["Codex needs approval".into(),"Review in Codex".into()]; }
         let p = crate::discord::Presence {
             account: d.s.dc_account.clone(),
+            badge_img: badge_img.into(),
             big_img: if big { ai_art } else { String::new() },
             name: mode.filter(|_| big && d.s.dc_title).map(|m| aicard::title(m).to_string()).unwrap_or_default(),
             on: d.s.discord && (d.s.dc_idle || !idle) && !clawd_rpc_running(),
             elapsed: d.s.dc_timer,
-            badge_img: badge_img.into(),
+
             details: lines[0].clone(),
             state: lines.get(1).cloned().unwrap_or_default(),
             hover,
@@ -1906,6 +1989,21 @@ impl App {
         crate::src_flick::set_on(self.d.s.stealth && !(self.d.s.hide_fs && self.d.fullscreen), self.d.s.flick, self.d.s.knock, self.d.s.flick_sens);
     }
     pub fn tick(&mut self) {
+        if self.d.pet.is_none(){crate::codex_chat::refresh();}
+        if !self.d.loading && self.islands.iter().any(|i|i.open && i.pg==Pg::Codex){
+            if let Some(t)=self.d.selected.clone(){
+                if t.path.metadata().ok().map(|m|m.len())!=self.d.stamp {
+                    self.d.loading=true;
+                    crate::codex_chat::load(t);
+                }
+            }
+        }
+        if self.d.pet.is_none(){ self.d.pet=self.g.load_art(include_bytes!("../assets/codex.png")); }
+        let waiting=crate::src_codex::current().is_some_and(|c| c.waiting);
+        if waiting && !self.d.cx_wait {
+            self.pop_all(icons::bell(),"Codex needs approval".into(),None,WHITE);
+        }
+        self.d.cx_wait=waiting;
         self.sync_policy();
         self.checkin();
         self.sync_stealth();

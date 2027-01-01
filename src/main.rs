@@ -34,6 +34,7 @@ mod src_sys;
 mod src_viz;
 mod src_flick;
 mod src_codex;
+mod codex_chat;
 mod src_dsh;
 mod settings_ui;
 mod util;
@@ -787,6 +788,7 @@ extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 fn main() {
     // Claude Code hook: forward the event to the running island and leave
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a=="--codex-event") {return codex_chat::hook();}
     if args.len() >= 4 && args[1] == "--chat-dump" {
         src_claude::chat_dump(&args[2], &args[3]);
         return;

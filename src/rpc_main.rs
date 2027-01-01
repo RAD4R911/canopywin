@@ -96,12 +96,13 @@ fn main() {
         };
         let cx = codex.as_ref().map(|c| aicard::codex_status(c).0).unwrap_or_else(|| "Codex closed".into());
         let (_, stats) = aicard::page(mode, true);
-        let (details, state) = stats.unwrap_or_else(|| match mode {
+        let ask = codex.is_some_and(|c| c.waiting);
+        let (details, state) = stats.filter(|_| !ask).unwrap_or_else(|| match mode {
             Mode::Claude => (cl, aicard::week_line(mode)),
             Mode::Codex => (cx, aicard::week_line(mode)),
             _ => aicard::order(mode, cl, cx),
         });
-        let codex_art = mode.codex_first(); // the leader is the big picture
+        let codex_art = ask || mode.codex_first(); // the leader is the big picture
         discord::update(discord::Presence {
             on: open > 0 || codex.is_some(),
             account: account(),
@@ -110,10 +111,10 @@ fn main() {
             state,
             start: Some(started),
             elapsed: true,
-            big_img: if codex_art { aicard::OPENAI.into() } else { aicard::clawd(art) },
+            big_img: if codex_art { aicard::pet(codex) } else { aicard::clawd(art) },
             // combined: the other one sits in the corner
             badge: mode.both().then(|| if codex_art { "Claude Code".into() } else { "Codex".into() }),
-            badge_img: if codex_art { "claude_code".into() } else { aicard::OPENAI.into() },
+            badge_img: if codex_art { "claude_code".into() } else { aicard::pet(codex) },
             hover: aicard::title(mode).into(),
         });
         if unsafe { WaitForSingleObject(quit, 2000) } == WAIT_OBJECT_0 {
